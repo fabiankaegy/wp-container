@@ -67,6 +67,10 @@ struct CLIContext {
         self.worktrees = WorktreeEnvService(cli: c, git: g, lifecycle: lc)
     }
 
+    var envCreator: EnvCreator {
+        EnvCreator(persistence: persistence, worktrees: worktrees)
+    }
+
     var settler: EnvSettler {
         EnvSettler(persistence: persistence, lifecycle: lifecycle, worktrees: worktrees, cli: cli)
     }
@@ -685,48 +689,25 @@ func createEnv(ctx: CLIContext, parent: Site, repoRelPath: String, branch: Strin
                provision: Bool, isolatedDB: Bool, adopting: URL? = nil) async throws -> WorktreeEnv {
     try await ctx.unarchiveIfNeeded(siteID: parent.id)
     let parentRunning = await ctx.runningContainerNames().contains(parent.wpContainerName)
-
-    // Allocate the port AND reserve the env record in one locked store
-    // mutation (#3), so a concurrent creator can't pick the same port
-    // during the (long) creation flow below.
-    guard let (_, reserved, _) = try await ctx.persistence.allocatePort(reserve: { port, store in
-        WorktreeEnvService.reservedDescriptor(parent: parent, repoRelPath: repoRelPath, branch: branch,
-                                              port: port, adopting: adopting, into: &store)
-    }) else { throw CLIErrorJSON("no_free_port") }
-
+    let env: WorktreeEnv
     do {
-        let outcome = try await ctx.worktrees.create(parent: parent, parentIsRunning: parentRunning,
-                                                    repoRelPath: repoRelPath, branch: branch, from: from,
-                                                    port: reserved.port, reserved: reserved,
-                                                    provision: provision, isolatedDB: isolatedDB)
-        let env = outcome.env
-        let reaped = outcome.reapedSchemas
-        _ = try await ctx.persistence.mutate { store in
-            store.envs.removeAll { $0.id == env.id }
-            store.envs.append(env)
-            // Clear exactly the tombstones whose DROP succeeded (#17); one
-            // that failed keeps its reminder for the next create.
-            if !reaped.isEmpty, let i = store.sites.firstIndex(where: { $0.id == parent.id }) {
-                store.sites[i].pendingSchemaDrops.removeAll { reaped.contains($0) }
-            }
-        }
-        for warning in await ctx.lifecycle.drainWarnings(for: env.id) {
-            FileHandle.standardError.write(Data(("warning: \(warning)\n").utf8))
-        }
-        // The env was created and started; its URL, though, is the
-        // proxy's to serve (issue #16 follow-through).
-        if let warning = ProxyControl.envProxyWarning(port: env.port) {
-            FileHandle.standardError.write(Data(("warning: \(warning)\n").utf8))
-        }
-        return env
-    } catch {
-        // Creation rolled back its containers/folders; also release the
-        // reserved store record (and with it, the port).
-        _ = try? await ctx.persistence.mutate { store in
-            store.envs.removeAll { $0.id == reserved.id }
-        }
-        throw error
+        env = try await ctx.envCreator.create(parent: parent, parentIsRunning: parentRunning,
+                                              repoRelPath: repoRelPath, branch: branch, from: from,
+                                              provision: provision, isolatedDB: isolatedDB, adopting: adopting)
+    } catch EnvCreationError.noFreePort {
+        throw CLIErrorJSON("no_free_port")
+    } catch let error as EnvCreationError {
+        throw CLIErrorJSON("env_not_ready", detail: error.description)
     }
+    for warning in await ctx.lifecycle.drainWarnings(for: env.id) {
+        FileHandle.standardError.write(Data(("warning: \(warning)\n").utf8))
+    }
+    // The env was created and started; its URL, though, is the
+    // proxy's to serve (issue #16 follow-through).
+    if let warning = ProxyControl.envProxyWarning(port: env.port) {
+        FileHandle.standardError.write(Data(("warning: \(warning)\n").utf8))
+    }
+    return env
 }
 
 struct WorktreeCommand: AsyncParsableCommand {
@@ -865,19 +846,16 @@ struct WorktreeAdopt: AsyncParsableCommand {
         let ctx = CLIContext()
         do {
             let target = URL(fileURLWithPath: path ?? FileManager.default.currentDirectoryPath, isDirectory: true)
-            let location: GitService.CheckoutLocation
-            do { location = try await ctx.git.checkoutLocation(of: target) }
-            catch {
+            let envelope = try await ctx.load()
+            switch await WorktreeAdoption.target(for: target, in: envelope, git: ctx.git) {
+            case .notInCheckout:
                 if skipUnmatched { return skip("\(target.path) is not in a git checkout") }
                 throw CLIErrorJSON("not_a_worktree", detail: WorktreeError.notALinkedWorktree(target.path).description)
-            }
-            let envelope = try await ctx.load()
-
-            // Already adopted (a re-run, or a thread coming back): just make
-            // sure it's up.
-            if let existing = WorktreeEnvService.env(forCheckoutPath: location.topLevel, in: envelope.envs, exact: true) {
-                // The record is reserved before creation runs. If adopt starts
-                // it now, it reports an env that has no files or database yet.
+            case .existing(let existing):
+                // Already adopted (a re-run, or a thread coming back): just make
+                // sure it's up. The record is reserved before creation runs. If
+                // adopt starts it now, it reports an env that has no files or
+                // database yet.
                 guard existing.provisioned else {
                     throw CLIErrorJSON("env_not_ready", detail: "Env \(existing.envSlug) is still being created, or its creation stopped. If no adopt is running, delete it with `wp-container worktree delete \(existing.envSlug)` and adopt again.")
                 }
@@ -886,26 +864,18 @@ struct WorktreeAdopt: AsyncParsableCommand {
                     : existing
                 try await ctx.ensureRunning(.env(env), envelope: envelope)
                 await ctx.persistence.recordActivity(instanceID: env.id)
-                return report(env, verb: "Env \(env.envSlug) is running")
+                report(env, verb: "Env \(env.envSlug) is running")
+            case .unmatched(let mainCheckout):
+                if skipUnmatched { return skip("\(mainCheckout.path) is not inside a WP Container site") }
+                throw CLIErrorJSON("site_not_found", detail: "No WP Container site contains \(mainCheckout.path).")
+            case .mainCheckout(let checkout):
+                throw CLIErrorJSON("not_a_worktree", detail: WorktreeError.notALinkedWorktree(checkout.path).description)
+            case .new(let parent, let repoRelPath, let checkout, let branch):
+                let env = try await createEnv(ctx: ctx, parent: parent, repoRelPath: repoRelPath, branch: branch,
+                                              from: nil, provision: !noProvision, isolatedDB: isolatedDb,
+                                              adopting: checkout)
+                report(env, verb: "Adopted \(checkout.path) as env \(env.envSlug)")
             }
-
-            guard let (parent, repoRelPath) = WorktreeEnvService.adoptionParent(
-                mainCheckout: location.mainCheckout, sites: envelope.sites) else {
-                if skipUnmatched { return skip("\(location.mainCheckout.path) is not inside a WP Container site") }
-                throw CLIErrorJSON("site_not_found", detail: "No WP Container site contains \(location.mainCheckout.path).")
-            }
-            guard location.isLinkedWorktree else {
-                throw CLIErrorJSON("not_a_worktree", detail: WorktreeError.notALinkedWorktree(location.topLevel.path).description)
-            }
-            // A detached HEAD has no branch name; the folder name is the next
-            // most stable label, and the env slug is derived from it once.
-            var branch = (try? await ctx.git.currentBranch(repo: location.topLevel)) ?? "HEAD"
-            if branch == "HEAD" { branch = location.topLevel.lastPathComponent }
-
-            let env = try await createEnv(ctx: ctx, parent: parent, repoRelPath: repoRelPath, branch: branch,
-                                          from: nil, provision: !noProvision, isolatedDB: isolatedDb,
-                                          adopting: location.topLevel)
-            report(env, verb: "Adopted \(location.topLevel.path) as env \(env.envSlug)")
         } catch {
             throw failCommand(error, json: output.json)
         }
