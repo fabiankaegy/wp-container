@@ -28,6 +28,9 @@ enum AppSettings {
     /// `purgeSettledAfterDaysKey` days (`EnvSettlement`). Defaults TRUE.
     static let autoPurgeSettledEnvsKey = "autoPurgeSettledEnvs"
     static let purgeSettledAfterDaysKey = "purgeSettledAfterDays"
+    /// Whether the app adopts each new git worktree of a site repo as a branch
+    /// environment, and settles the env when the worktree goes. Defaults TRUE.
+    static let watchWorktreesKey = "watchWorktrees"
     /// Whether the one-time "install the command-line tool?" offer has been shown.
     /// Defaults FALSE (absent → not yet offered), so it fires once and never nags.
     static let didOfferCLIInstallKey = "didOfferCLIInstall"
@@ -64,6 +67,7 @@ enum AppSettings {
     static var defaultGlobalWPRouter: Bool { UserDefaults.standard.bool(forKey: defaultGlobalWPRouterKey) }
 
     static var autoPurgeSettledEnvs: Bool { UserDefaults.standard.bool(forKey: autoPurgeSettledEnvsKey) }
+    static var watchWorktrees: Bool { UserDefaults.standard.bool(forKey: watchWorktreesKey) }
     static var purgeSettledAfterDays: Int {
         let days = UserDefaults.standard.integer(forKey: purgeSettledAfterDaysKey)
         return days > 0 ? days : EnvSettlement.defaultPurgeAfterDays
@@ -88,6 +92,7 @@ enum AppSettings {
             defaultScriptDebugKey: true,
             defaultGlobalWPRouterKey: true,
             autoPurgeSettledEnvsKey: true,
+            watchWorktreesKey: true,
             purgeSettledAfterDaysKey: EnvSettlement.defaultPurgeAfterDays,
         ])
     }
