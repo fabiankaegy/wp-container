@@ -138,7 +138,8 @@ Sites are provisioned automatically (no install wizard) and log in with
 - **Trusted HTTPS** — mkcert-style local CA trusted per-user in the login keychain
   (**no admin password — Touch ID supported**); `https://<site>.localhost` (or your
   custom domain) served by a host-side TLS reverse proxy (443, Host-header routing).
-- **wp-cli everywhere** — `wp-container wp <site> -- …`; a `./wp` shim in every site
+- **wp-cli everywhere** — `wp-container wp <site> -- …`, which reads piped stdin
+  (`… -- eval-file - < script.php`) and streams output; a `./wp` shim in every site
   that maps your current subdirectory into the container; an optional global `wp`
   router (`wp-container setup wp`) so plain `wp` inside a site runs containerized
   wp-cli and defers to Homebrew's `wp` elsewhere; an interactive WP-CLI Terminal

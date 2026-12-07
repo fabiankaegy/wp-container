@@ -1188,16 +1188,21 @@ struct WPCommand: AsyncParsableCommand {
             if passthroughArgs.first == "--" { passthroughArgs.removeFirst() }
             // Reach the running sidecars: wp_mail lands in Mailpit, ElasticPress finds Elasticsearch.
             let sidecarEnvironment = await SidecarAddons.environment(for: inst, cli: ctx.cli)
-            let result = try await ctx.cli.runCapturing(SiteRecipe.wpProxyArgs(inst, dbHost: dbHost, wpArgs: passthroughArgs,
-                                                                               sidecarEnvironment: sidecarEnvironment))
             if jsonOut {
+                // JSON output is captured, so wp-cli gets no stdin or TTY.
+                let result = try await ctx.cli.runCapturing(SiteRecipe.wpProxyArgs(inst, dbHost: dbHost, wpArgs: passthroughArgs,
+                                                                                   sidecarEnvironment: sidecarEnvironment))
                 struct WPResult: Codable { let stdout: String; let stderr: String; let exitCode: Int32 }
                 emitLine(CLIJSON.string(WPResult(stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode)))
+                if result.exitCode != 0 { throw ExitCode(result.exitCode) }
             } else {
-                if !result.stdout.isEmpty { FileHandle.standardOutput.write(Data(result.stdout.utf8)) }
-                if !result.stderr.isEmpty { FileHandle.standardError.write(Data(result.stderr.utf8)) }
+                // wp-cli reads this command's stdin, streams its output, and
+                // its exit status becomes this command's.
+                let tty = isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1
+                let args = SiteRecipe.wpProxyArgs(inst, dbHost: dbHost, wpArgs: passthroughArgs,
+                                                  sidecarEnvironment: sidecarEnvironment, interactive: true, tty: tty)
+                try replaceProcess(executable: await ctx.cli.binaryPath, args: args)
             }
-            if result.exitCode != 0 { throw ExitCode(result.exitCode) }
         } catch let code as ExitCode {
             throw code
         } catch {
