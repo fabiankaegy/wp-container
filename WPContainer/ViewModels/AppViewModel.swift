@@ -1659,7 +1659,11 @@ extension AppViewModel {
         worktreeWatcher = watcher
         guard rescan || signature != watchedSitesSignature else { return }
         watchedSitesSignature = signature
-        await watcher.watch(await WatchedRepo.repos(of: store.sites, git: git))
+        let repos = await WatchedRepo.repos(of: store.sites, git: git)
+        // The switch may have been turned off (and on) during the scan. A
+        // stopped watcher must stay stopped, or it adopts beside the new one.
+        guard worktreeWatcher === watcher else { return }
+        await watcher.watch(repos)
     }
 
     private func makeWorktreeWatcher() -> WorktreeWatcher {
