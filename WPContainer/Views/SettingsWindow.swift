@@ -356,6 +356,7 @@ private struct SitesSettingsPane: View {
     @AppStorage(AppSettings.defaultGlobalWPRouterKey) private var defaultGlobalWPRouter = true
     @AppStorage(AppSettings.autoPurgeSettledEnvsKey) private var autoPurgeSettledEnvs = true
     @AppStorage(AppSettings.purgeSettledAfterDaysKey) private var purgeSettledAfterDays = EnvSettlement.defaultPurgeAfterDays
+    @AppStorage(AppSettings.watchWorktreesKey) private var watchWorktrees = true
 
     @State private var choosingFolder = false
 
@@ -452,6 +453,13 @@ private struct SitesSettingsPane: View {
 
             SectionCard(title: "Branch Environments", systemImage: "arrow.triangle.branch") {
                 VStack(alignment: .leading, spacing: 12) {
+                    SettingRow(title: "Follow git worktrees",
+                               detail: Text("Creates an environment for each new git worktree of a site repo, from any tool, and settles it when the worktree is removed.")) {
+                        Toggle("", isOn: $watchWorktrees).labelsHidden().toggleStyle(.switch)
+                            .onChange(of: watchWorktrees) {
+                                Task { await vm.refreshWorktreeWatch() }
+                            }
+                    }
                     SettingRow(title: "Delete settled environments",
                                detail: Text("Deletes environments that stay settled past the time below. Branches, and checkouts with uncommitted changes, are kept.")) {
                         Toggle("", isOn: $autoPurgeSettledEnvs).labelsHidden().toggleStyle(.switch)
