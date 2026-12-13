@@ -118,6 +118,47 @@ final class WebServerTests: XCTestCase {
         XCTAssertTrue(entrypoint.contains("nginx -t"))
     }
 
+    func testNginxFpmWorkersAreSizedAtStart() throws {
+        let context = NginxImageService.buildContext(baseTag: "wordpress:6.8-php8.3-fpm")
+        let dockerfile = try XCTUnwrap(context["Dockerfile"])
+        XCTAssertNotNil(context["wpc-fpm-workers"])
+        XCTAssertTrue(dockerfile.contains("COPY wpc-fpm-workers /usr/local/bin/wpc-fpm-workers"))
+        XCTAssertTrue(dockerfile.contains("chmod 755 /usr/local/bin/wpc-entrypoint /usr/local/bin/wpc-fpm-workers"))
+        XCTAssertFalse(try XCTUnwrap(context["zz-wpc.conf"]).contains("pm.max_children"))
+        let entrypoint = try XCTUnwrap(context["wpc-entrypoint"])
+        XCTAssertTrue(entrypoint.contains("zz-wpc-workers.conf"))
+        XCTAssertTrue(entrypoint.contains("wpc-fpm-workers"))
+    }
+
+    func testNginxFpmWorkersScriptSizesFromMemory() throws {
+        let path = NSTemporaryDirectory() + "wpc-fpm-workers-\(UUID().uuidString)"
+        try NginxImageService.fpmWorkersScript.write(toFile: path, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+
+        func workers(_ memory: String) throws -> String {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = [path, memory]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = Pipe()
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        XCTAssertEqual(try workers(String(1_073_741_824)), "6")
+        XCTAssertEqual(try workers(String(1_127_716 * 1024)), "7")
+        XCTAssertEqual(try workers(String(2048 * 1_048_576)), "10")
+        XCTAssertEqual(try workers(String(512 * 1_048_576)), "4")
+        XCTAssertEqual(try workers(String(64 * 1_073_741_824)), "10")
+        XCTAssertEqual(try workers("0"), "4")
+        XCTAssertEqual(try workers("0800000000"), "4")
+        XCTAssertEqual(try workers(""), "5")
+        XCTAssertEqual(try workers("max"), "5")
+    }
+
     // MARK: - Container args
 
     func testNginxWordPressArgsCarryTheNetworkType() throws {
