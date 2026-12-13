@@ -23,6 +23,10 @@ struct MenuBarContent: View {
                 localNetworkWarning
                 Divider()
             }
+            if let warning = vm.systemOpenFiles?.warning {
+                openFilesWarning(warning)
+                Divider()
+            }
             if vm.activeSites.isEmpty {
                 emptyState
             } else if rowCount <= 9 {
@@ -109,6 +113,20 @@ struct MenuBarContent: View {
                 .fixedSize(horizontal: false, vertical: true)
             Button("Open System Settings…") { vm.openLocalNetworkSettings() }
                 .buttonStyle(.link)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    private func openFilesWarning(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Running out of open files", systemImage: "exclamationmark.triangle.fill")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.orange)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12).padding(.vertical, 8)

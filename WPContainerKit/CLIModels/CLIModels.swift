@@ -36,6 +36,9 @@ public struct SiteJSON: Codable, Sendable {
     public let mailboxUrl: String?
     /// Whether the site is archived (stopped, hidden in the app, unrouted).
     public let archived: Bool
+    /// Host files held open by the site's container VMs. Set by `list` for a
+    /// running site; omitted otherwise.
+    public var openFiles: Int?
 
     public init(from site: Site, group: String? = nil) {
         self.id = site.id.uuidString
@@ -83,6 +86,9 @@ public struct EnvJSON: Codable, Sendable {
     public let lastUsedAt: Date
     /// When the env was settled (parked with its port released); null while active.
     public let settledAt: Date?
+    /// Host files held open by the env's container VMs. Set by `list` for a
+    /// running env; omitted otherwise.
+    public var openFiles: Int?
 
     public init(from env: WorktreeEnv) {
         self.id = env.id.uuidString
@@ -108,9 +114,18 @@ public struct EnvJSON: Codable, Sendable {
 public struct ListJSON: Codable, Sendable {
     public let sites: [SiteJSON]
     public let envs: [EnvJSON]
-    public init(sites: [SiteJSON], envs: [EnvJSON]) {
+    /// The host's open file table (`kern.num_files` / `kern.maxfiles`); omitted
+    /// when it cannot be read.
+    public let systemOpenFiles: Int?
+    public let systemMaxFiles: Int?
+    /// Host-level problems, such as an open file table near its limit.
+    public let warnings: [String]
+    public init(sites: [SiteJSON], envs: [EnvJSON], system: SystemOpenFiles? = nil, warnings: [String] = []) {
         self.sites = sites
         self.envs = envs
+        self.systemOpenFiles = system?.open
+        self.systemMaxFiles = system?.max
+        self.warnings = warnings
     }
 }
 
