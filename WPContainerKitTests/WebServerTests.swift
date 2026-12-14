@@ -113,6 +113,12 @@ final class WebServerTests: XCTestCase {
         let siteConf = try XCTUnwrap(context["wpc-site.conf"])
         let include = try XCTUnwrap(siteConf.range(of: "include \(NginxImageService.siteConfActivePath)/*.conf;"))
         XCTAssertLessThan(include.lowerBound, try XCTUnwrap(siteConf.range(of: "location / {")).lowerBound)
+        // Large PHP response headers fit in the FastCGI buffers of the PHP location.
+        let phpLocation = try XCTUnwrap(siteConf.range(of: "location ~ \\.php$ {"))
+        let phpBlock = siteConf[phpLocation.upperBound...]
+        XCTAssertTrue(phpBlock.contains("fastcgi_buffer_size 64k;"))
+        XCTAssertTrue(phpBlock.contains("fastcgi_buffers 16 32k;"))
+        XCTAssertTrue(phpBlock.contains("fastcgi_busy_buffers_size 64k;"))
         let entrypoint = try XCTUnwrap(context["wpc-entrypoint"])
         XCTAssertTrue(entrypoint.contains("\(NginxImageService.siteConfContainerPath)/*.conf"))
         XCTAssertTrue(entrypoint.contains("nginx -t"))

@@ -140,7 +140,8 @@ Sites are provisioned automatically (no install wizard) and log in with
 - **Trusted HTTPS** — mkcert-style local CA trusted per-user in the login keychain
   (**no admin password — Touch ID supported**); `https://<site>.localhost` (or your
   custom domain) served by a host-side TLS reverse proxy (443, Host-header routing).
-- **wp-cli everywhere** — `wp-container wp <site> -- …`; a `./wp` shim in every site
+- **wp-cli everywhere** — `wp-container wp <site> -- …`, which reads piped stdin
+  (`… -- eval-file - < script.php`) and streams output; a `./wp` shim in every site
   that maps your current subdirectory into the container; an optional global `wp`
   router (`wp-container setup wp`) so plain `wp` inside a site runs containerized
   wp-cli and defers to Homebrew's `wp` elsewhere; an interactive WP-CLI Terminal
@@ -369,7 +370,17 @@ Because the env records where the checkout lives, `wp`, `wp-container run` and
 the MCP tools resolve to the env from anywhere inside it, so an agent working in
 the other tool's worktree reaches its own site and database without any setup.
 
-Any tool that can run a command on its worktree events can drive this:
+The app follows worktrees on its own. While it runs, it watches the repos of
+every site that isn't archived. A new linked worktree, from any tool or a plain
+`git worktree add`, gets an env, as with `worktree adopt`. A removed worktree
+gets its env settled. At launch the app catches up on worktrees made or removed
+while it was closed. A settled env stays settled when its checkout comes back:
+`adopt` or `start` restores it. Turn this off with **Follow git worktrees** in
+Settings → Sites.
+
+The commands below cover tools that run while the app is closed, and tools that
+must wait until the env is up. Any tool that can run a command on its worktree
+events can drive this:
 
 | Tool event | Command |
 |---|---|
