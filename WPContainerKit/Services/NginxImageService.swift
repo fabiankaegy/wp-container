@@ -31,7 +31,7 @@ public actor NginxImageService {
 
     /// Bump whenever `buildContext()` changes: the version is part of the
     /// derived tag, so images built from an older recipe are rebuilt.
-    static let recipeVersion = 2
+    static let recipeVersion = 3
 
     /// The env var that selects the multisite rewrites inside the container.
     public static let networkTypeEnvName = "WPC_NETWORK_TYPE"
@@ -43,7 +43,7 @@ public actor NginxImageService {
     static let siteConfActivePath = "/etc/nginx/wpc/site"
 
     /// The derived image tag for an FPM base tag, e.g.
-    /// `wordpress:6.8-php8.3-fpm` → `wpc-wordpress-nginx:v1-6.8-php8.3-fpm`.
+    /// `wordpress:6.8-php8.3-fpm` → `wpc-wordpress-nginx:v<recipeVersion>-6.8-php8.3-fpm`.
     public static func derivedTag(forBase baseTag: String) -> String {
         let ref = baseTag.hasPrefix("wordpress:")
             ? String(baseTag.dropFirst("wordpress:".count))
@@ -112,7 +112,10 @@ public actor NginxImageService {
     /// `absolute_redirect off` keeps nginx's own redirects (`/wp-admin` →
     /// `/wp-admin/`) relative, so they hold behind the published port and the
     /// HTTPS proxy. `client_max_body_size 0` leaves upload limits to PHP's
-    /// `upload_max_filesize`/`post_max_size` (`PHPConfService`).
+    /// `upload_max_filesize`/`post_max_size` (`PHPConfService`). The
+    /// `fastcgi_buffer*` directives size the FastCGI buffers for large PHP
+    /// response headers (for example from debug plugins), which nginx's
+    /// default buffer rejects with a 502.
     static let siteConf = """
     server {
         listen 80 default_server;
@@ -138,6 +141,9 @@ public actor NginxImageService {
             include /etc/nginx/wpc/fastcgi.conf;
             fastcgi_pass 127.0.0.1:9000;
             fastcgi_read_timeout 300s;
+            fastcgi_buffer_size 64k;
+            fastcgi_buffers 16 32k;
+            fastcgi_busy_buffers_size 64k;
         }
     }
     """
