@@ -30,7 +30,7 @@ public final class ShareProcess: @unchecked Sendable {
         exec 3<&-
         wait "$provider"
         status=$?
-        kill "$watcher" 2>/dev/null
+        { kill "$watcher"; wait "$watcher"; } 2>/dev/null
         exit "$status"
         """
 
