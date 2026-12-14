@@ -2,9 +2,9 @@ import Charts
 import SwiftUI
 import WPContainerKit
 
-/// Live CPU, memory and network for one running site or env, from
-/// `container stats` (see `LiveMetrics`): the current value plus a sparkline
-/// of the last two minutes.
+/// Live CPU, memory, network and open files for one running site or env,
+/// from `container stats` and libproc (see `LiveMetrics`): the current value
+/// plus a sparkline of the last two minutes.
 struct LiveSection: View {
     @Environment(AppViewModel.self) private var vm
     let id: UUID
@@ -20,6 +20,10 @@ struct LiveSection: View {
                               values: samples.map { Double($0.memoryBytes) })
                     MetricRow(label: "Network", value: "↓\(Format.rate(latest.rxBytesPerSecond)) ↑\(Format.rate(latest.txBytesPerSecond))",
                               color: .green, values: samples.map { $0.rxBytesPerSecond + $0.txBytesPerSecond })
+                    if let openFiles = latest.openFiles {
+                        MetricRow(label: "Open Files", value: openFiles.formatted(), color: .orange,
+                                  values: samples.map { Double($0.openFiles ?? 0) })
+                    }
                 }
             } else {
                 Text("Measuring…").font(.caption).foregroundStyle(.secondary)

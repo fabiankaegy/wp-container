@@ -105,6 +105,9 @@ public final class AppViewModel {
     /// is a different process with its own permission state, and it reports the
     /// denial on its own stderr/log.
     public var localNetworkDenied = false
+    /// The host's open file table, read by `reconcile()`. Drives the warning
+    /// shown when it nears `kern.maxfiles`.
+    public var systemOpenFiles: SystemOpenFiles?
 
     /// UI-intent flags so menu commands (and buttons) can drive sheet
     /// presentation from anywhere.
@@ -1138,6 +1141,7 @@ public final class AppViewModel {
         // successful container dial, so this both raises and retires the banner.
         localNetworkDenied = proxy.isLocalNetworkDenied
         refreshShares()
+        systemOpenFiles = SystemOpenFiles.current()
         guard let records = try? await cli.list(all: true) else { return }
         let running = Set(records.filter { $0.isRunning }.map { $0.name })
 
