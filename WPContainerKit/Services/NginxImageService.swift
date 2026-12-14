@@ -31,7 +31,7 @@ public actor NginxImageService {
 
     /// Bump whenever `buildContext()` changes: the version is part of the
     /// derived tag, so images built from an older recipe are rebuilt.
-    static let recipeVersion = 3
+    static let recipeVersion = 4
 
     /// The env var that selects the multisite rewrites inside the container.
     public static let networkTypeEnvName = "WPC_NETWORK_TYPE"
@@ -85,6 +85,7 @@ public actor NginxImageService {
             "wpc-fastcgi.conf": fastcgiConf,
             "wpc-multisite-subdirectory.conf": subdirectoryMultisiteConf,
             "zz-wpc.conf": fpmPoolConf,
+            "wpc-fpm-workers": fpmWorkersScript,
             "wpc-entrypoint": entrypoint,
         ]
     }
@@ -102,7 +103,8 @@ public actor NginxImageService {
         COPY wpc-multisite-subdirectory.conf /etc/nginx/wpc/multisite-subdirectory.conf
         COPY zz-wpc.conf /usr/local/etc/php-fpm.d/zz-wpc.conf
         COPY wpc-entrypoint /usr/local/bin/wpc-entrypoint
-        RUN chmod 755 /usr/local/bin/wpc-entrypoint
+        COPY wpc-fpm-workers /usr/local/bin/wpc-fpm-workers
+        RUN chmod 755 /usr/local/bin/wpc-entrypoint /usr/local/bin/wpc-fpm-workers
 
         ENTRYPOINT ["wpc-entrypoint"]
         CMD ["php-fpm"]
@@ -187,12 +189,34 @@ public actor NginxImageService {
     """
 
     /// nginx already logs every request to stdout, so the pool's own access log
-    /// is dropped. The stock pool allows 5 workers, which the block editor's
-    /// parallel REST requests can exhaust.
+    /// is dropped. The entrypoint sets `pm.max_children` in
+    /// `zz-wpc-workers.conf`, sized to the container's memory.
     static let fpmPoolConf = """
     [www]
     access.log = /dev/null
-    pm.max_children = 10
+    """
+
+    /// Prints the PHP-FPM worker count for a memory size in bytes (argument 1):
+    /// the memory left after a 200 MB reserve, divided by 128 MB per worker,
+    /// clamped to 4...10. An empty or non-numeric size prints 5, the stock
+    /// pool value.
+    static let fpmWorkersScript = """
+    #!/bin/bash
+    case "$1" in
+        ''|*[!0-9]*) echo 5; exit 0 ;;
+    esac
+    if [ "${#1}" -gt 15 ]; then
+        echo 10
+        exit 0
+    fi
+    workers=$(( (10#$1 / 1048576 - 200) / 128 ))
+    if [ "$workers" -lt 4 ]; then
+        workers=4
+    elif [ "$workers" -gt 10 ]; then
+        workers=10
+    fi
+    echo "$workers"
+
     """
 
     static let entrypoint = """
@@ -213,6 +237,24 @@ public actor NginxImageService {
         cat /tmp/wpc-nginx-test >&2
         rm -f \(siteConfActivePath)/*.conf
     fi
+    mem=""
+    for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+        v=""
+        if [ -r "$f" ]; then read -r v < "$f" || true; fi
+        case "$v" in
+            ''|*[!0-9]*) ;;
+            *) if [ "${#v}" -le 15 ] && { [ -z "$mem" ] || [ "$v" -lt "$mem" ]; }; then mem=$v; fi ;;
+        esac
+    done
+    while read -r key value _; do
+        if [ "$key" = "MemTotal:" ] && [ -n "$value" ]; then
+            total=$((value * 1024))
+            if [ -z "$mem" ] || [ "$total" -lt "$mem" ]; then mem=$total; fi
+        fi
+    done < /proc/meminfo || true
+    workers=$(wpc-fpm-workers "$mem")
+    printf '[www]\\npm.max_children = %s\\n' "$workers" > /usr/local/etc/php-fpm.d/zz-wpc-workers.conf
+    echo "wpc: php-fpm pm.max_children=$workers (memory $((${mem:-0} / 1048576)) MB)" >&2
     (
         until (exec 3<>/dev/tcp/127.0.0.1/9000) 2>/dev/null; do sleep 0.1; done
         exec nginx -g 'daemon off;'
