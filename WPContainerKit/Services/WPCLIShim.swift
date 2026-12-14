@@ -42,8 +42,9 @@ public enum WPCLIShim {
     /// own `wpc_*` schema (issue #17); v5 mounts the `php/` overrides folder and
     /// passes the Mailpit/Elasticsearch sidecar addresses; v6 passes every
     /// registered sidecar's env vars; v7 adds Redis; v8 mounts the site's own
-    /// mounts (`Site.mounts`).
-    public static let shimVersion = 8
+    /// mounts (`Site.mounts`); v9 single-quotes the folder paths, so a path
+    /// with `"`, `$`, a backtick or `\` stays a plain value.
+    public static let shimVersion = 9
     private static let versionMarker = "# wpc-shim-version:"
 
     /// Bash function shared by the shim and the router: prints a running
@@ -95,8 +96,8 @@ public enum WPCLIShim {
         CONTAINER_BIN="\(containerBinary)"
         SITE_SLUG="\(slug)"
         DB_CONTAINER="\(dbContainer ?? "wpc-\(slug)-db")"
-        WP_DIR="\(wordpressFolder.path)"
-        PHP_DIR="\(phpDir.path)"
+        WP_DIR=\(shellQuote(wordpressFolder.path))
+        PHP_DIR=\(shellQuote(phpDir.path))
 
         if [ ! -x "$CONTAINER_BIN" ]; then
           echo "wp: Apple container CLI not found at $CONTAINER_BIN" >&2

@@ -12,7 +12,7 @@ final class WPCLIShimTests: XCTestCase {
 
     func testShimMountsThePHPFolderBesideWordPress() {
         let script = WPCLIShim.shimScript(slug: "example", wordpressFolder: wordpress, cliImage: "wordpress:cli")
-        XCTAssertTrue(script.contains(#"PHP_DIR="/tmp/Example Sites/example/php""#))
+        XCTAssertTrue(script.contains("PHP_DIR='/tmp/Example Sites/example/php'"))
         XCTAssertTrue(script.contains(#"-v "$PHP_DIR:\#(SiteRecipe.phpConfContainerPath)""#))
         XCTAssertTrue(script.contains("PHP_INI_SCAN_DIR=\(SiteRecipe.phpDefaultConfDir):\(SiteRecipe.phpConfContainerPath)"))
     }
@@ -37,7 +37,16 @@ final class WPCLIShimTests: XCTestCase {
         let script = try String(contentsOf: url, encoding: .utf8)
         XCTAssertTrue(script.contains("container_ip '\(site.esContainerName)'"))
         XCTAssertTrue(script.contains("container_ip '\(site.mailContainerName)'"))
-        XCTAssertTrue(script.contains(#"PHP_DIR="\#(site.phpConfFolder.path)""#))
+        XCTAssertTrue(script.contains("PHP_DIR='\(site.phpConfFolder.path)'"))
+    }
+
+    func testShimKeepsShellCharactersInFolderPathsLiteral() throws {
+        let folder = URL(fileURLWithPath: #"/tmp/a"b$HOME`false`\c'd/example/wordpress"#, isDirectory: true)
+        let script = WPCLIShim.shimScript(slug: "example", wordpressFolder: folder, cliImage: "wordpress:cli")
+        try assertParses(script, shell: "/bin/bash")
+        let assignment = try XCTUnwrap(script.split(separator: "\n").first { $0.hasPrefix("WP_DIR=") })
+        let echoed = try runBash("\(assignment); printf %s \"$WP_DIR\"")
+        XCTAssertEqual(echoed, folder.path)
     }
 
     func testShimIsValidBash() throws {
@@ -108,5 +117,18 @@ final class WPCLIShimTests: XCTestCase {
         process.waitUntilExit()
         let stderr = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         XCTAssertEqual(process.terminationStatus, 0, "\(shell) -n failed: \(stderr)", file: file, line: line)
+    }
+
+    /// Standard output of `bash -c <command>`.
+    private func runBash(_ command: String) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = ["-c", command]
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(data: data, encoding: .utf8) ?? ""
     }
 }
