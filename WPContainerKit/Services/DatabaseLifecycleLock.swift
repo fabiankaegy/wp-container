@@ -59,7 +59,7 @@ public final class FileLock: @unchecked Sendable {
 
     // MARK: - Acquisition
 
-    private enum Attempt {
+    enum Attempt {
         case acquired(FileLock)
         /// An incompatible lock is held right now — retrying may succeed.
         case contended
@@ -104,7 +104,7 @@ public final class FileLock: @unchecked Sendable {
         }
     }
 
-    private static func attempt(at url: URL, mode: Mode) -> Attempt {
+    static func attempt(at url: URL, mode: Mode) -> Attempt {
         var fd = open(url.path, O_CREAT | O_RDWR, 0o644)
         if fd < 0, errno == ENOENT {
             // First use on a fresh install: the Application Support folder may

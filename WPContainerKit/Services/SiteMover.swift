@@ -17,8 +17,13 @@ public struct SiteMover: Sendable {
     public enum Failure: Error, Sendable, Equatable, CustomStringConvertible {
         /// The site is archived.
         case archived(String)
-        /// A start or stop of the site or one of its envs is in progress.
+        /// A start, stop or env creation of the site or one of its envs is in progress.
         case busy(String)
+        /// A move of the site is in progress, in this process or another one.
+        case moving(String)
+        /// The site's folder moved after the caller read it. `path` is the
+        /// stored `wordpress/` folder.
+        case moved(slug: String, path: String)
         /// The site folder doesn't exist.
         case sourceMissing(String)
         /// The destination is the folder the site is already in.
@@ -29,23 +34,27 @@ public struct SiteMover: Sendable {
         case destinationInsideSite(String)
         /// The destination path contains `:`, which splits a `-v host:container` mount.
         case invalidDestination(String)
-        /// A container of the site or one of its envs is still running after the stop.
-        case stillRunning(String)
-        /// The store kept the old path, so the folder moved back.
-        case storeNotUpdated(String)
+        /// The move failed and the site is still in its old folder. `detail`
+        /// gives the cause and what started again.
+        case notMoved(slug: String, detail: String)
+        /// The move failed and the folder could not move back. `detail` gives
+        /// where the files are and how to put them back.
+        case rollbackFailed(slug: String, detail: String)
 
         /// Machine-readable error code for CLI and MCP JSON output.
         public var code: String {
             switch self {
             case .archived: return "site_archived"
             case .busy: return "site_busy"
+            case .moving: return "site_moving"
+            case .moved: return "site_moved"
             case .sourceMissing: return "site_folder_missing"
             case .sameFolder: return "same_folder"
             case .destinationExists: return "destination_exists"
             case .destinationInsideSite: return "destination_inside_site"
             case .invalidDestination: return "invalid_destination"
-            case .stillRunning: return "still_running"
-            case .storeNotUpdated: return "store_not_updated"
+            case .notMoved: return "move_failed"
+            case .rollbackFailed: return "move_rollback_failed"
             }
         }
 
@@ -54,7 +63,11 @@ public struct SiteMover: Sendable {
             case .archived(let slug):
                 return "\(slug) is archived. Unarchive it before you move it."
             case .busy(let slug):
-                return "\(slug) or one of its branch environments is starting or stopping. Try again when it finishes."
+                return "\(slug) or one of its branch environments is starting, stopping or being created. Try again when it finishes."
+            case .moving(let slug):
+                return "\(slug) is moving to another folder. Try again when the move is done."
+            case .moved(let slug, let path):
+                return "\(slug) moved to \(path) after it was read. Try again."
             case .sourceMissing(let path):
                 return "The site folder \(path) doesn't exist."
             case .sameFolder(let path):
@@ -65,10 +78,8 @@ public struct SiteMover: Sendable {
                 return "\(path) is inside the site folder."
             case .invalidDestination(let path):
                 return "\(path) contains \":\", which a container mount can't use."
-            case .stillRunning(let slug):
-                return "A container of \(slug) is still running after the stop, so the folder was not moved. Run `container list --all` to find it."
-            case .storeNotUpdated(let slug):
-                return "The stored path of \(slug) did not change, so its folder moved back. Start the site again if it was running."
+            case .notMoved(_, let detail), .rollbackFailed(_, let detail):
+                return detail
             }
         }
     }
@@ -83,6 +94,19 @@ public struct SiteMover: Sendable {
         public var restarted: [String]
         /// Problems after the folder moved. The move itself stands.
         public var warnings: [String]
+    }
+
+    /// How the folder got to its destination.
+    enum Transfer: Equatable {
+        /// Renamed on the same volume. `source` no longer exists.
+        case renamed
+        /// Copied to another volume. `source` stays until the store has the new path.
+        case copied
+    }
+
+    /// A step of the move that failed, in words for the user.
+    struct StepError: Error, CustomStringConvertible {
+        let description: String
     }
 
     let cli: ContainerCLI
@@ -114,6 +138,12 @@ public struct SiteMover: Sendable {
         }
         if target == source { throw Failure.sameFolder(source) }
         if target.hasPrefix(source + "/") { throw Failure.destinationInsideSite(target) }
+        // A parent that is a symlink into the site passes the text check.
+        let realSource = realPath(URL(fileURLWithPath: source, isDirectory: true))
+        let realTarget = resolvedPath(destination)
+        if realTarget == realSource || realTarget.hasPrefix(realSource + "/") {
+            throw Failure.destinationInsideSite(target)
+        }
         if target.contains(":") { throw Failure.invalidDestination(target) }
         if FileManager.default.fileExists(atPath: target) { throw Failure.destinationExists(target) }
     }
@@ -180,24 +210,49 @@ public struct SiteMover: Sendable {
         return String(cString: resolved)
     }
 
+    /// `url`'s path with every symlink resolved in the part of it that exists.
+    /// The rest, which doesn't exist yet, is kept as it is.
+    static func resolvedPath(_ url: URL) -> String {
+        var existing = URL(fileURLWithPath: lexicalPath(url), isDirectory: true)
+        var rest: [String] = []
+        while !FileManager.default.fileExists(atPath: existing.path), existing.path != "/" {
+            rest.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        return rest.reduce(URL(fileURLWithPath: realPath(existing), isDirectory: true)) {
+            $0.appendingPathComponent($1, isDirectory: true)
+        }.path
+    }
+
     /// Every container name an instance can run under: WordPress, database
     /// and each sidecar.
     static func containerNames(of inst: any RunnableInstance) -> Set<String> {
         Set([inst.wpContainerName, inst.dbContainerName] + SidecarAddons.all.map { $0.containerName(for: inst) })
     }
 
-    /// Moves `site` (with `envs`, its worktree envs) into `parent`.
+    /// Moves `site` and its worktree envs into `parent`.
     ///
-    /// The folder moves back when the store update fails. Problems after the
-    /// store update (git links, shims, agent-tools files, restarts) are
-    /// returned as warnings.
+    /// The move holds the site's `SiteMoveLock` until the store, the git links
+    /// and the files with paths are updated, then starts again what was
+    /// running. When the move fails after the stop, the folder goes back, what
+    /// was running starts again, and `Failure.notMoved` gives the cause. When
+    /// the folder cannot go back, `Failure.rollbackFailed` says where it is.
+    /// Problems after the store update are returned as warnings.
     public func move(
         _ site: Site,
-        envs: [WorktreeEnv],
         toParent parent: URL,
         progress: @escaping @Sendable (SiteMovePhase) -> Void = { _ in }
     ) async throws -> Outcome {
-        let fm = FileManager.default
+        guard let moveLock = await SiteMoveLock.acquireForMove(siteSlug: site.slug) else {
+            throw SiteMoveLock.isMoving(siteSlug: site.slug) ? Failure.moving(site.slug) : Failure.busy(site.slug)
+        }
+        defer { moveLock.release() }
+        // Read the records under the lock, so no start or env creation changes them after.
+        let envelope = try await persistence.load()
+        guard let site = envelope.sites.first(where: { $0.id == site.id }) else {
+            throw Failure.sourceMissing(Self.lexicalPath(site.path))
+        }
+        let envs = envelope.envs.filter { $0.parentSiteID == site.id }
         let source = URL(fileURLWithPath: Self.lexicalPath(site.path), isDirectory: true)
         let destination = Self.destination(for: site, inParent: parent)
         try Self.validate(site, destination: destination)
@@ -212,37 +267,66 @@ public struct SiteMover: Sendable {
         let siteWasRunning = running.contains(site.wpContainerName)
         let runningEnvIDs = Set(envs.filter { running.contains($0.wpContainerName) }.map(\.id))
         let envsToStop = envs.filter { !Self.containerNames(of: $0).isDisjoint(with: running) }
-        if !Self.containerNames(of: site).isDisjoint(with: running) || !envsToStop.isEmpty {
-            progress(.stopping)
-            await lifecycle.stopSiteWithEnvs(site, envs: envsToStop)
-            for inst in instances { warnings += await lifecycle.drainWarnings(for: inst.instanceID) }
-            let left = try await runningContainerNames()
-            if instances.contains(where: { !Self.containerNames(of: $0).isDisjoint(with: left) }) {
-                throw Failure.stillRunning(site.slug)
-            }
+
+        /// Ends a move that did not happen: starts again what was running,
+        /// with the records that still have the old path.
+        func notMoved(_ reason: String) async -> Failure {
+            moveLock.release()
+            if siteWasRunning || !runningEnvIDs.isEmpty { progress(.starting) }
+            let (restarted, problems) = await restart(site: siteWasRunning ? site : nil,
+                                                      envs: envs.filter { runningEnvIDs.contains($0.id) }, parent: site)
+            var lines = ["Could not move \(site.slug) to \(destination.path): \(reason)",
+                         "The site is still at \(source.path)."]
+            if !restarted.isEmpty { lines.append("Started again: \(restarted.joined(separator: ", ")).") }
+            lines += warnings + problems
+            return .notMoved(slug: site.slug, detail: lines.joined(separator: "\n"))
         }
 
-        progress(.moving)
         // Git stores real paths, which differ from `source` when it has a symlink.
         let sourceRealPath = Self.realPath(source)
-        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.moveItem(at: source, to: destination)
+        let transfer: Transfer
+        do {
+            if !Self.containerNames(of: site).isDisjoint(with: running) || !envsToStop.isEmpty {
+                progress(.stopping)
+                await lifecycle.stopSiteWithEnvs(site, envs: envsToStop)
+                for inst in instances { warnings += await lifecycle.drainWarnings(for: inst.instanceID) }
+                let left = try await runningContainerNames()
+                if instances.contains(where: { !Self.containerNames(of: $0).isDisjoint(with: left) }) {
+                    throw StepError(description: "A container of \(site.slug) is still running after the stop. Run `container list --all` to find it.")
+                }
+            }
+            progress(.moving)
+            transfer = try Self.transfer(source, to: destination)
+        } catch {
+            throw await notMoved("\(error)")
+        }
+
         let updated: StoreEnvelope
+        let moved: Site
         do {
             updated = try await persistence.mutate { envelope in
                 Self.rebasePaths(in: &envelope, from: source, to: destination)
             }
+            // A start with the old path would fill empty folders there with a
+            // new install, so nothing starts unless the store has the new path.
+            guard let record = updated.sites.first(where: { $0.id == site.id }),
+                  Self.lexicalPath(record.path) == Self.lexicalPath(destination) else {
+                throw StepError(description: "The store kept the old path of \(site.slug).")
+            }
+            moved = record
         } catch {
-            try? fm.moveItem(at: destination, to: source)
-            throw error
-        }
-
-        // A start with the old path would fill empty folders there with a
-        // new install, so nothing starts unless the store has the new path.
-        guard let moved = updated.sites.first(where: { $0.id == site.id }),
-              Self.lexicalPath(moved.path) == Self.lexicalPath(destination) else {
-            try? fm.moveItem(at: destination, to: source)
-            throw Failure.storeNotUpdated(site.slug)
+            switch Self.undo(transfer, source: source, destination: destination) {
+            case .success(let note):
+                if let note { warnings.append(note) }
+                throw await notMoved("\(error)")
+            case .failure(let undoError):
+                throw Failure.rollbackFailed(slug: site.slug, detail: [
+                    "Could not move \(site.slug) to \(destination.path): \(error)",
+                    "Moving the folder back also failed: \(undoError)",
+                    "The site's files are at \(destination.path), but WP Container still expects them at \(source.path). Nothing was started again.",
+                    "Move the folder back, then start the site: mv \(Self.shellQuote(destination.path)) \(Self.shellQuote(source.path))",
+                ].joined(separator: "\n"))
+            }
         }
         let movedEnvs = updated.envs.filter { $0.parentSiteID == site.id }
 
@@ -250,30 +334,88 @@ public struct SiteMover: Sendable {
         let movedPaths = [(source.path, destination.path), (sourceRealPath, Self.realPath(destination))]
         warnings += await repairWorktrees(of: moved, envs: movedEnvs, movedPaths: movedPaths)
         warnings += rewriteSurfaces(of: moved)
+        if transfer == .copied {
+            do { try FileManager.default.removeItem(at: source) }
+            catch { warnings.append("The site now runs from \(destination.path), but its old folder \(source.path) could not be removed: \(error). Delete it by hand.") }
+        }
+        moveLock.release()
 
         let envsToStart = movedEnvs.filter { runningEnvIDs.contains($0.id) }
-        var started: [any RunnableInstance] = envsToStart
         if siteWasRunning || !envsToStart.isEmpty { progress(.starting) }
-        if siteWasRunning {
-            started.insert(moved, at: 0)
-            let outcome = await lifecycle.startSiteWithEnvs(moved, envs: envsToStart)
-            if let summary = outcome.errorSummary { warnings.append(summary) }
-            warnings += outcome.warnings
-        } else {
-            for env in envsToStart {
-                do { try await lifecycle.startInstance(env, dbProvider: moved) }
-                catch { warnings.append("Could not start \(env.envSlug) again: \(error)") }
-            }
+        let (restarted, problems) = await restart(site: siteWasRunning ? moved : nil, envs: envsToStart, parent: moved)
+        return Outcome(site: moved, from: source, restarted: restarted, warnings: warnings + problems)
+    }
+
+    /// Puts the folder at `destination`: a rename on the same volume, or a copy
+    /// to another volume. A copy keeps `source`. A copy that fails removes
+    /// what it copied, because nothing was at `destination` before.
+    static func transfer(_ source: URL, to destination: URL) throws -> Transfer {
+        let fm = FileManager.default
+        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if renamex_np(source.path, destination.path, UInt32(RENAME_EXCL)) == 0 { return .renamed }
+        let code = errno
+        guard code == EXDEV else {
+            throw StepError(description: "Could not move the folder to \(destination.path): \(String(cString: strerror(code))).")
         }
-        let nowRunning = started.isEmpty ? [] : ((try? await runningContainerNames()) ?? [])
-        let restarted = started.filter { nowRunning.contains($0.wpContainerName) }.map(\.containerSlug)
-        return Outcome(site: moved, from: source, restarted: restarted, warnings: warnings)
+        do {
+            try fm.copyItem(at: source, to: destination)
+        } catch {
+            guard fm.fileExists(atPath: destination.path) else { throw error }
+            do { try fm.removeItem(at: destination) }
+            catch let cleanup {
+                throw StepError(description: "Could not copy the folder to \(destination.path): \(error). Removing the partial copy also failed (\(cleanup)). Delete \(destination.path) before you try again.")
+            }
+            throw error
+        }
+        return .copied
+    }
+
+    /// Undoes `transfer` after the store kept the old path. Success means the
+    /// files are at `source` again, with an optional note about what is left at
+    /// `destination`. Failure means the files are still at `destination`.
+    static func undo(_ transfer: Transfer, source: URL, destination: URL) -> Result<String?, StepError> {
+        switch transfer {
+        case .renamed:
+            guard renamex_np(destination.path, source.path, UInt32(RENAME_EXCL)) == 0 else {
+                return .failure(StepError(description: String(cString: strerror(errno))))
+            }
+            return .success(nil)
+        case .copied:
+            do { try FileManager.default.removeItem(at: destination) }
+            catch { return .success("The copy at \(destination.path) could not be removed: \(error). Delete it by hand.") }
+            return .success(nil)
+        }
+    }
+
+    static func shellQuote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     // MARK: - Steps
 
     private func runningContainerNames() async throws -> Set<String> {
         Set(try await cli.list(all: true).filter(\.isRunning).map(\.name))
+    }
+
+    /// Starts `site` (when given) with `envs`, or only `envs` with `parent` as
+    /// their database provider. Returns the slugs that run afterwards, and the
+    /// problems.
+    private func restart(site: Site?, envs: [WorktreeEnv], parent: Site) async -> (restarted: [String], warnings: [String]) {
+        var warnings: [String] = []
+        var started: [any RunnableInstance] = envs
+        if let site {
+            started.insert(site, at: 0)
+            let outcome = await lifecycle.startSiteWithEnvs(site, envs: envs)
+            if let summary = outcome.errorSummary { warnings.append(summary) }
+            warnings += outcome.warnings
+        } else {
+            for env in envs {
+                do { try await lifecycle.startInstance(env, dbProvider: parent) }
+                catch { warnings.append("Could not start \(env.envSlug) again: \(error)") }
+            }
+        }
+        let nowRunning = started.isEmpty ? [] : ((try? await runningContainerNames()) ?? [])
+        return (started.filter { nowRunning.contains($0.wpContainerName) }.map(\.containerSlug), warnings)
     }
 
     /// Reconnects each git repo in the moved site with its linked worktrees.

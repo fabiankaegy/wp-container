@@ -1373,6 +1373,9 @@ public final class HTTPSProxy: @unchecked Sendable {
     enum DownstreamOutcome: Sendable {
         /// A wake was triggered (or one is already running) — serve the waking page.
         case waking
+        /// The site's folder is moving (`SiteMoveLock`), so nothing may start it.
+        /// The page reloads until the move is over.
+        case moving
         /// The instance's wp container IS running; it just isn't answering. Waking
         /// would issue a `container run` against a name that already exists and
         /// fail, so say what is actually true instead.
@@ -1416,6 +1419,8 @@ public final class HTTPSProxy: @unchecked Sendable {
         // await includes `waitForHTTP` — so "waking" here means "not yet serving",
         // which is precisely the question being asked.
         if isWaking(slug) { return .waking }
+        // A wake during a move starts the instance on a folder that is moving.
+        if SiteMoveLock.isMoving(siteSlug: route.isEnv ? (route.parentSlug ?? slug) : slug) { return .moving }
         // FAIL CLOSED on an unreadable container list: "I can't tell" must not be
         // read as "it's down". Waking on that guess would `container run` a name
         // that may well exist and surface the collision as a wake failure.
@@ -2112,6 +2117,17 @@ public final class HTTPSProxy: @unchecked Sendable {
             sendHTMLResponse(to: inbound, status: "503 Service Unavailable",
                              html: Self.wakingPage(host: host, route: target, failure: failure),
                              retryAfterSeconds: 2)
+        case .moving:
+            guard wantsHTML else {
+                sendResponse(to: inbound, status: "503 Service Unavailable",
+                             contentType: "text/plain; charset=utf-8",
+                             body: "\(name) is moving to another folder. Retry in a moment.\n",
+                             retryAfterSeconds: 2)
+                return
+            }
+            sendHTMLResponse(to: inbound, status: "503 Service Unavailable",
+                             html: Self.movingPage(host: host, route: target),
+                             retryAfterSeconds: 2)
         case .runningButUnresponsive:
             guard wantsHTML else {
                 sendResponse(to: inbound, status: "502 Bad Gateway",
@@ -2264,6 +2280,18 @@ public final class HTTPSProxy: @unchecked Sendable {
                          heading: "Waking up \(name)…",
                          bodyHTML: body, refreshSeconds: 2,
                          badge: "WP CONTAINER · WAKING", spinner: true)
+    }
+
+    /// The site's folder is moving to another folder. Nothing starts until the
+    /// move is over, so the page reloads until the site answers or can wake.
+    static func movingPage(host: String, route: Route) -> String {
+        let name = htmlEscape(route.displayName ?? route.slug ?? host)
+        var body = "<p>Its folder is moving to another folder. It starts again when the move is done.</p>"
+        body += "<p class=\"hint\">This page reloads every 2 seconds.</p>"
+        return proxyPage(title: "Moving \(name)… — WP Container",
+                         heading: "Moving \(name)…",
+                         bodyHTML: body, refreshSeconds: 2,
+                         badge: "WP CONTAINER · MOVING", spinner: true)
     }
 
     /// The wp container IS running but nothing answered on either upstream

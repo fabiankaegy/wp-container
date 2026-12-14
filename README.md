@@ -171,7 +171,8 @@ Sites are provisioned automatically (no install wizard) and log in with
 - **Move a site folder** — `wpc move <slug> <folder>` (or Move Site Folder… in
   the app, `site_move` over MCP) moves a site into another folder under the same
   name. Running containers stop and start again; stored paths, the `wp` shim,
-  agent-tools files, and git worktree links follow the new location.
+  agent-tools files, and git worktree links follow the new location. Nothing
+  starts the site during the move, and a failed move puts the folder back.
 - **Dev-ready by default** — every site gets `WP_DEVELOPMENT_MODE=all` /
   `WP_ENVIRONMENT_TYPE=local`, with live `WP_DEBUG`-family switches in
   the inspector's Development card.

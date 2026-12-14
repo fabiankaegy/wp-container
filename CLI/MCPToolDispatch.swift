@@ -1011,9 +1011,8 @@ enum MCPToolDispatch {
         guard case .site(let site) = resolved else {
             throw ToolError("bad_args", "site_move works on sites, not worktree environments.")
         }
-        let envs = envelope.envs.filter { $0.parentSiteID == site.id }
         let mover = SiteMover(cli: ctx.cli, lifecycle: ctx.lifecycle, git: ctx.git, persistence: ctx.persistence)
-        let outcome = try await mover.move(site, envs: envs, toParent: URL(fileURLWithPath: expanded, isDirectory: true))
+        let outcome = try await mover.move(site, toParent: URL(fileURLWithPath: expanded, isDirectory: true))
         return MCPResult.json([
             "slug": outcome.site.slug,
             "from": outcome.from.path,

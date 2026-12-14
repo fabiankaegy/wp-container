@@ -1222,7 +1222,7 @@ public final class AppViewModel {
         let mover = SiteMover(cli: cli, lifecycle: lifecycle, git: git, persistence: StorePersistence())
         let current = store.site(id: site.id) ?? site
         do {
-            let outcome = try await mover.move(current, envs: store.envs(forSite: site.id), toParent: parent) { phase in
+            let outcome = try await mover.move(current, toParent: parent) { phase in
                 Task { @MainActor in onPhase(phase) }
             }
             await store.reload()
@@ -1846,7 +1846,16 @@ extension AppViewModel {
         WorktreeWatcher(git: git, actions: .init(
             envs: { (try? await StorePersistence().load())?.envs ?? [] },
             adopt: { [weak self] checkout in await self?.adoptWorktree(at: checkout) ?? false },
-            settle: { [weak self] env in await self?.settleWorktreeEnv(env) }))
+            settle: { [weak self] env in await self?.settleWorktreeEnv(env) },
+            paused: { [weak self] repo in await self?.isSiteMoving(repo.siteID) ?? false }))
+    }
+
+    /// Whether the site's folder is moving (`SiteMoveLock`), in this process or
+    /// another one. Its worktrees wait until the git links are repaired.
+    private func isSiteMoving(_ siteID: UUID) async -> Bool {
+        guard let slug = (try? await StorePersistence().load())?.sites.first(where: { $0.id == siteID })?.slug
+        else { return false }
+        return SiteMoveLock.isMoving(siteSlug: slug)
     }
 
     /// Create an env for a linked worktree that has none, the same way
@@ -1856,7 +1865,7 @@ extension AppViewModel {
         guard AppSettings.watchWorktrees, let envelope = try? await StorePersistence().load(),
               case .new(let parent, let repoRelPath, let topLevel, let branch) =
                 await WorktreeAdoption.target(for: checkout, in: envelope, git: git),
-              !parent.isArchived else { return true }
+              !parent.isArchived, !SiteMoveLock.isMoving(siteSlug: parent.slug) else { return true }
         // The env's URL is served by the proxy.
         await ensureProxyRunning()
         let creator = EnvCreator(persistence: StorePersistence(), worktrees: worktrees)
@@ -1892,7 +1901,9 @@ extension AppViewModel {
         guard AppSettings.watchWorktrees, !removingEnvIDs.contains(env.id),
               let current = try? await StorePersistence().load().envs.first(where: { $0.id == env.id }),
               current.provisioned, !current.isSettled,
-              current.worktreePath == env.worktreePath else { return }
+              current.worktreePath == env.worktreePath,
+              // During a move git lists the old checkout paths until the repair.
+              !SiteMoveLock.isMoving(siteSlug: current.parentSlug) else { return }
         do {
             try await settler.settle(current, parent: store.site(id: current.parentSiteID))
             if selection == current.id { selection = current.parentSiteID }

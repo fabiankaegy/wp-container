@@ -26,7 +26,6 @@ struct MoveCommand: AsyncParsableCommand {
             guard let site = envelope.sites.first(where: { $0.slug == slug }) else {
                 throw CLIErrorJSON("site_not_found", detail: slug)
             }
-            let envs = envelope.envs.filter { $0.parentSiteID == site.id }
             let expanded = (parentFolder as NSString).expandingTildeInPath
             let base = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
             let parent = expanded.hasPrefix("/")
@@ -34,7 +33,7 @@ struct MoveCommand: AsyncParsableCommand {
                 : base.appendingPathComponent(expanded, isDirectory: true)
             let mover = SiteMover(cli: ctx.cli, lifecycle: ctx.lifecycle, git: ctx.git, persistence: ctx.persistence)
             let jsonMode = output.json
-            let outcome = try await mover.move(site, envs: envs, toParent: parent) { phase in
+            let outcome = try await mover.move(site, toParent: parent) { phase in
                 guard !jsonMode else { return }
                 writeStderr("→ \(Self.progressLine(for: phase))")
             }

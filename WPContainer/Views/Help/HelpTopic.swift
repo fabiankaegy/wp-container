@@ -131,6 +131,8 @@ extension HelpTopic {
                 bullets: [
                     "A running site and its running branch environments stop before the move and start again after it.",
                     "The `wp` shim, agent-tools files, mounts and git worktree links are updated to the new path.",
+                    "While the folder moves, nothing can start the site or its branch environments. An open browser tab shows a page that reloads until the move is done.",
+                    "If the move fails, the folder goes back and what was running starts again. The error says where the files are.",
                     "From the command line: `wpc move <slug> <folder>`. AI agents can use the `site_move` MCP tool.",
                 ]
             ),
