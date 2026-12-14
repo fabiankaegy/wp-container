@@ -34,6 +34,23 @@ final class WorktreeWPCLITests: XCTestCase {
         XCTAssertLessThan(checkoutIndex, imageIndex, "container run options must precede the image")
     }
 
+    func testWPProxyArgsAttachStdinOnlyWhenAsked() throws {
+        let captured = SiteRecipe.wpProxyArgs(site, dbHost: "10.0.0.2", wpArgs: ["eval-file", "-"])
+        XCTAssertFalse(captured.contains("-i"))
+        XCTAssertFalse(captured.contains("-t"))
+
+        let piped = SiteRecipe.wpProxyArgs(site, dbHost: "10.0.0.2", wpArgs: ["eval-file", "-"], interactive: true)
+        let stdinIndex = try XCTUnwrap(piped.firstIndex(of: "-i"))
+        let imageIndex = try XCTUnwrap(piped.firstIndex(of: SiteRecipe.cliImage(for: site)))
+        XCTAssertLessThan(stdinIndex, imageIndex, "container run options must precede the image")
+        XCTAssertFalse(piped.contains("-t"))
+        XCTAssertEqual(Array(piped.suffix(3)), ["wp", "eval-file", "-"])
+
+        let terminal = SiteRecipe.wpProxyArgs(site, dbHost: "10.0.0.2", wpArgs: ["shell"], interactive: true, tty: true)
+        XCTAssertLessThan(try XCTUnwrap(terminal.firstIndex(of: "-t")),
+                          try XCTUnwrap(terminal.firstIndex(of: SiteRecipe.cliImage(for: site))))
+    }
+
     func testWPProxyArgsForASiteHaveOneMount() {
         let args = SiteRecipe.wpProxyArgs(site, dbHost: "10.0.0.2", wpArgs: ["plugin", "list"])
         let mounts = zip(args, args.dropFirst()).filter { $0.0 == "-v" }.map(\.1)

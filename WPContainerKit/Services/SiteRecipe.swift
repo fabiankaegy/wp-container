@@ -563,13 +563,19 @@ public enum SiteRecipe {
     ///   (`SidecarAddons.environment(for:cli:)`), so wp-cli reaches them like the
     ///   long-lived wp container does: `wp eval` that sends mail is caught by
     ///   Mailpit (issue #10), and `wp elasticpress sync` finds Elasticsearch.
+    /// - `interactive`: attach stdin (`-i`), so `eval-file -`, `post create -`
+    ///   and `db import -` read what is piped in.
+    /// - `tty`: allocate a terminal (`-t`), for prompts such as `--prompt`.
     public static func wpProxyArgs(_ inst: any RunnableInstance, dbHost: String, wpArgs: [String],
-                                   sidecarEnvironment: [String] = []) -> [String] {
+                                   sidecarEnvironment: [String] = [],
+                                   interactive: Bool = false, tty: Bool = false) -> [String] {
         var args = wpCLIBaseArgs(inst, dbHost: dbHost)
         for assignment in sidecarEnvironment {
             args += ["-e", assignment]
         }
         args += phpConfArgs(inst)
+        if interactive { args.append("-i") }
+        if tty { args.append("-t") }
         args += [cliImage(for: inst), "wp"]
         args += wpArgs
         return args

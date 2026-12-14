@@ -39,13 +39,26 @@ public final class AppViewModel {
     /// Instances whose start/stop status notifications are suppressed because an
     /// explicit create flow is driving them (it posts a "ready"/"created"
     /// notification instead of a bare "started"). Keyed by instance UUID.
-    @ObservationIgnored private var suppressStatusNotify: Set<UUID> = []
+    @ObservationIgnored var suppressStatusNotify: Set<UUID> = []
 
     /// Instances currently being stopped by the proxy's idle sweep (issue #16), so
     /// the automatic stop doesn't post a "Stopped <name>" notification. Separate
     /// from `suppressStatusNotify` because it is cleared by the `.stopped` event
     /// itself rather than by that set's short create-flow timer.
     @ObservationIgnored private var suppressIdleStopNotify: Set<UUID> = []
+
+    /// Runtime state of each shared instance, refreshed with the reconcile tick.
+    public private(set) var shareStatuses: [UUID: ShareStatus] = [:]
+    /// Instances whose share request is in flight (start, request, wait for the provider).
+    public private(set) var sharesStarting: Set<UUID> = []
+    /// The last failure of a share request, per instance.
+    public private(set) var shareErrors: [UUID: String] = [:]
+    /// The store-wide default share provider; nil means the built-in default.
+    public private(set) var shareDefaultProvider: String?
+
+    /// Instances whose pending share start was stopped by the user.
+    @ObservationIgnored private var shareCancelled: Set<UUID> = []
+    @ObservationIgnored private let shareControl = ShareControl(persistence: StorePersistence())
 
     public var selection: UUID?
 
@@ -92,6 +105,9 @@ public final class AppViewModel {
     /// is a different process with its own permission state, and it reports the
     /// denial on its own stderr/log.
     public var localNetworkDenied = false
+    /// The host's open file table, read by `reconcile()`. Drives the warning
+    /// shown when it nears `kern.maxfiles`.
+    public var systemOpenFiles: SystemOpenFiles?
 
     /// UI-intent flags so menu commands (and buttons) can drive sheet
     /// presentation from anywhere.
@@ -134,6 +150,13 @@ public final class AppViewModel {
     @ObservationIgnored private var envRemoval: Task<Void, Never>?
     @ObservationIgnored private var statusTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
+    /// Adopts and settles branch environments as git worktrees come and go.
+    @ObservationIgnored var worktreeWatcher: WorktreeWatcher?
+    /// The sites the watcher's repos were found for, to see when they change.
+    @ObservationIgnored var watchedSitesSignature: [String]?
+    @ObservationIgnored var worktreeWatchRefresh: Task<Void, Never>?
+    /// Envs being deleted, whose checkout going away is not for the watcher to settle.
+    @ObservationIgnored var removingEnvIDs: Set<UUID> = []
 
     public init() {
         let cli = ContainerCLI()
@@ -188,6 +211,7 @@ public final class AppViewModel {
         startReconcileLoop()
         startPurgeLoop()
         installIdleStopHook()
+        refreshWorktreeWatchSoon()
         // Adopt an already-running headless proxy, if any.
         proxyPort = ProxyControl.current()?.port
         // Version pickers: show the cached matrix immediately, refresh from
@@ -936,11 +960,143 @@ public final class AppViewModel {
     /// Stop suppressing an instance's start/stop notifications after a short
     /// delay, so any buffered `.running`/`.stopped` event emitted during the
     /// create flow has drained (and been suppressed) first.
-    private func clearSuppressionSoon(_ id: UUID, after delay: Duration = .seconds(3)) {
+    func clearSuppressionSoon(_ id: UUID, after delay: Duration = .seconds(3)) {
         Task { [weak self] in
             try? await Task.sleep(for: delay)
             self?.suppressStatusNotify.remove(id)
         }
+    }
+
+    // MARK: - Site sharing
+
+    public func shareStatus(for instanceID: UUID) -> ShareStatus? {
+        shareStatuses[instanceID]
+    }
+
+    /// Whether the instance's share is live for its current request, which keeps a status the
+    /// proxy has not yet withdrawn from showing after a stop or a new request.
+    public func isShareLive(_ instanceID: UUID) -> Bool {
+        guard let status = shareStatuses[instanceID], status.state == .live else { return false }
+        let share = store.site(id: instanceID)?.share ?? store.env(id: instanceID)?.share
+        guard let share, share.active else { return false }
+        return status.requestID == share.requestID
+    }
+
+    /// Validates the request, starts the instance when it is stopped, requests the share
+    /// and waits for the provider to report `live` or `down`.
+    public func startShare(_ instanceID: UUID, request: ShareRequest) async {
+        guard !sharesStarting.contains(instanceID) else { return }
+        sharesStarting.insert(instanceID)
+        shareErrors[instanceID] = nil
+        shareCancelled.remove(instanceID)
+        defer {
+            sharesStarting.remove(instanceID)
+            shareCancelled.remove(instanceID)
+        }
+        do {
+            await ensureProxyRunning()
+            try await shareControl.validate(instanceID: instanceID, request)
+            try await startInstanceForShare(instanceID)
+            guard !shareCancelled.contains(instanceID) else { throw ShareError.cancelled }
+            let settings = try await shareControl.request(instanceID: instanceID, request)
+            let status = try await shareControl.waitForStatus(instanceID: instanceID, requestID: settings.requestID)
+            shareStatuses[instanceID] = status
+            if status.state == .down {
+                shareErrors[instanceID] = status.error ?? "The share could not start."
+            }
+        } catch ShareError.cancelled {
+            shareErrors[instanceID] = nil
+        } catch {
+            shareErrors[instanceID] = "\(error)"
+        }
+        await store.reload()
+    }
+
+    public func stopShare(_ instanceID: UUID) async {
+        if sharesStarting.contains(instanceID) { shareCancelled.insert(instanceID) }
+        do {
+            try await shareControl.stop(instanceID: instanceID)
+            shareStatuses[instanceID] = nil
+            shareErrors[instanceID] = nil
+        } catch {
+            shareErrors[instanceID] = "\(error)"
+        }
+        await store.reload()
+    }
+
+    /// Writes the store-wide default provider; nil restores the built-in default.
+    public func setDefaultShareProvider(_ name: String?) async {
+        do {
+            try await shareControl.setDefaultProvider(name)
+            shareDefaultProvider = name
+        } catch {
+            lastError = "\(error)"
+        }
+    }
+
+    public func loadShareDefaultProvider() async {
+        shareDefaultProvider = (try? await StorePersistence().load())?.shareDefaultProvider
+    }
+
+    /// Names of the executables in the custom share-providers directory.
+    public func customShareProviders() -> [String] {
+        let directory = ProxyControl.directory.appendingPathComponent("share-providers", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names
+            .filter { !$0.hasPrefix(".") && FileManager.default.isExecutableFile(atPath: directory.appendingPathComponent($0).path) }
+            .sorted()
+    }
+
+    /// Whether this app hosts the proxy, and with it every share's provider.
+    public var ownsProxy: Bool { proxy.boundPort != nil }
+
+    /// Tears down the proxy and its shares off the main thread; bounded by the proxy's own timeout.
+    public func stopProxyForQuit() async {
+        guard ownsProxy else { return }
+        let proxy = self.proxy
+        await Task.detached { proxy.stop() }.value
+    }
+
+    private func startInstanceForShare(_ instanceID: UUID) async throws {
+        if let site = store.site(id: instanceID) {
+            if site.status.isRunning { return }
+            if !site.status.isTransitional { startSite(site) }
+        } else if let env = store.env(id: instanceID) {
+            if env.status.isRunning { return }
+            if !env.status.isTransitional { startEnv(env) }
+        } else {
+            throw ShareError.instanceNotFound(instanceID)
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(180))
+        while clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(500))
+            if shareCancelled.contains(instanceID) { throw ShareError.cancelled }
+            let status = store.site(id: instanceID)?.status ?? store.env(id: instanceID)?.status
+            guard let status else { throw ShareError.instanceNotFound(instanceID) }
+            if status.isRunning { return }
+            if case .error(let message) = status { throw ShareStartError.instanceFailed(message) }
+        }
+        throw ShareStartError.instanceFailed("It did not start in time.")
+    }
+
+    /// Reads the published share statuses and notifies when a share that was live goes down.
+    private func refreshShares() {
+        let proxy = ProxyControl.current()
+        let published = proxy == nil ? [] : ProxyControl.shares()
+        var next: [UUID: ShareStatus] = [:]
+        for status in published { next[status.instanceID] = status }
+        for (id, status) in next where status.state == .down && shareStatuses[id]?.state == .live {
+            let instance: (any RunnableInstance)? = store.site(id: id) ?? store.env(id: id)
+            // A share that went down is cleared in the store, so the request id tells it
+            // from one the user stopped or requested again.
+            guard let instance, let share = instance.share, share.requestID == status.requestID else { continue }
+            let isUp = (store.site(id: id)?.status ?? store.env(id: id)?.status)?.isRunning == true
+            guard isUp else { continue }
+            let name = store.env(id: id).map { "\($0.parentSlug) · \($0.branch)" } ?? instance.displayName
+            notifications.notifyShareDown(name: name, error: status.error ?? "The share stopped.")
+        }
+        if next != shareStatuses { shareStatuses = next }
     }
 
     // MARK: - Reconcile loop (every 5s while active)
@@ -959,6 +1115,12 @@ public final class AppViewModel {
         reconcileTask?.cancel(); reconcileTask = nil
         purgeTask?.cancel(); purgeTask = nil
         statusTask?.cancel(); statusTask = nil
+        worktreeWatchRefresh?.cancel(); worktreeWatchRefresh = nil
+        if let watcher = worktreeWatcher {
+            worktreeWatcher = nil
+            watchedSitesSignature = nil
+            Task { await watcher.stop() }
+        }
     }
 
     /// Map live containers by label and update statuses, without clobbering
@@ -977,9 +1139,12 @@ public final class AppViewModel {
     /// PLAN.md already specifies for container status.
     public func reconcile() async {
         await store.reload()
+        refreshWorktreeWatchSoon()
         // Cheap lock read; the proxy latches the denial and clears it on the first
         // successful container dial, so this both raises and retires the banner.
         localNetworkDenied = proxy.isLocalNetworkDenied
+        refreshShares()
+        systemOpenFiles = SystemOpenFiles.current()
         guard let records = try? await cli.list(all: true) else { return }
         let running = Set(records.filter { $0.isRunning }.map { $0.name })
 
@@ -1517,6 +1682,8 @@ public final class AppViewModel {
     }
 
     private func performRemoveEnv(_ env: WorktreeEnv, keepWorktree: Bool) async {
+        removingEnvIDs.insert(env.id)
+        defer { removingEnvIDs.remove(env.id) }
         let parent = store.site(id: env.parentSiteID)
         let outcome = await worktrees.delete(env, parent: parent, keepBranch: true, keepWorktree: keepWorktree)
         await store.removeEnv(id: env.id)
@@ -1613,6 +1780,8 @@ public final class AppViewModel {
         purgeTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.purgeSettledEnvs()
+                // Repos cloned into a site since the last look get watched too.
+                await self?.refreshWorktreeWatch(rescan: true)
                 try? await Task.sleep(for: .seconds(3600))
             }
         }
@@ -1636,6 +1805,108 @@ public final class AppViewModel {
     }
 }
 
+extension AppViewModel {
+    // MARK: - Worktree watcher
+
+    /// Run `refreshWorktreeWatch()` in the background, unless a refresh is in flight.
+    func refreshWorktreeWatchSoon() {
+        guard worktreeWatchRefresh == nil else { return }
+        worktreeWatchRefresh = Task { [weak self] in
+            await self?.refreshWorktreeWatch()
+            self?.worktreeWatchRefresh = nil
+        }
+    }
+
+    /// Start, update or stop the worktree watcher to match Settings and the
+    /// store. The repos of the sites are looked up again when the sites that
+    /// are not archived changed, or when `rescan` is set.
+    func refreshWorktreeWatch(rescan: Bool = false) async {
+        guard AppSettings.watchWorktrees else {
+            if let watcher = worktreeWatcher {
+                worktreeWatcher = nil
+                watchedSitesSignature = nil
+                await watcher.stop()
+            }
+            return
+        }
+        let signature = store.sites.filter { !$0.isArchived }
+            .map { "\($0.id.uuidString) \($0.wordpressFolder.path)" }.sorted()
+        let watcher = worktreeWatcher ?? makeWorktreeWatcher()
+        worktreeWatcher = watcher
+        guard rescan || signature != watchedSitesSignature else { return }
+        watchedSitesSignature = signature
+        let repos = await WatchedRepo.repos(of: store.sites, git: git)
+        // The switch may have been turned off (and on) during the scan. A
+        // stopped watcher must stay stopped, or it adopts beside the new one.
+        guard worktreeWatcher === watcher else { return }
+        await watcher.watch(repos)
+    }
+
+    private func makeWorktreeWatcher() -> WorktreeWatcher {
+        WorktreeWatcher(git: git, actions: .init(
+            envs: { (try? await StorePersistence().load())?.envs ?? [] },
+            adopt: { [weak self] checkout in await self?.adoptWorktree(at: checkout) ?? false },
+            settle: { [weak self] env in await self?.settleWorktreeEnv(env) }))
+    }
+
+    /// Create an env for a linked worktree that has none, the same way
+    /// `wp-container worktree adopt` does. Returns false when creation failed,
+    /// so the watcher does not try the checkout again.
+    private func adoptWorktree(at checkout: URL) async -> Bool {
+        guard AppSettings.watchWorktrees, let envelope = try? await StorePersistence().load(),
+              case .new(let parent, let repoRelPath, let topLevel, let branch) =
+                await WorktreeAdoption.target(for: checkout, in: envelope, git: git),
+              !parent.isArchived else { return true }
+        // The env's URL is served by the proxy.
+        await ensureProxyRunning()
+        let creator = EnvCreator(persistence: StorePersistence(), worktrees: worktrees)
+        do {
+            let env = try await creator.create(
+                parent: parent, parentIsRunning: store.status(for: parent.id)?.isRunning ?? false,
+                repoRelPath: repoRelPath, branch: branch, from: nil, provision: true, isolatedDB: false,
+                adopting: topLevel,
+                onReserved: { [weak self] env in await self?.suppressStatusNotifications(for: env.id) })
+            await store.reload()
+            notifications.notifyEnvReady(branch: env.branch, parent: parent.name,
+                                         url: env.url, faviconFolder: env.wordpressFolder)
+            clearSuppressionSoon(env.id)
+            let warnings = await lifecycle.drainWarnings(for: env.id)
+            if !warnings.isEmpty { lastError = warnings.joined(separator: "\n") }
+            return true
+        } catch EnvCreationError.checkoutTaken {
+            // Another process, such as `wp-container worktree adopt`, got there first.
+            await store.reload()
+            return true
+        } catch {
+            await store.reload()
+            lastError = "Could not create an environment for the worktree at \(topLevel.path): \(SiteLifecycleErrorText(error))"
+            lastErrorDetail = (error as? WorktreeError)?.fullDetail
+            return false
+        }
+    }
+
+    /// Settle an env whose worktree checkout is gone, the same way
+    /// `wp-container worktree settle --path` does. An env that is being
+    /// deleted, or that changed since the watcher read the store, is skipped.
+    private func settleWorktreeEnv(_ env: WorktreeEnv) async {
+        guard AppSettings.watchWorktrees, !removingEnvIDs.contains(env.id),
+              let current = try? await StorePersistence().load().envs.first(where: { $0.id == env.id }),
+              current.provisioned, !current.isSettled,
+              current.worktreePath == env.worktreePath else { return }
+        do {
+            try await settler.settle(current, parent: store.site(id: current.parentSiteID))
+            if selection == current.id { selection = current.parentSiteID }
+        } catch {
+            lastError = SiteLifecycleErrorText(error)
+        }
+        await store.reload()
+    }
+
+    private func suppressStatusNotifications(for id: UUID) {
+        suppressStatusNotify.insert(id)
+    }
+}
+
 /// Best-effort human-readable text for surfaced errors.
 private func SiteLifecycleErrorText(_ error: Error) -> String {
     if let e = error as? ContainerCLIError { return e.description }
@@ -1644,4 +1915,14 @@ private func SiteLifecycleErrorText(_ error: Error) -> String {
     if let e = error as? WorktreeError { return e.description }
     if let e = error as? EnvSettlementError { return e.description }
     return "\(error)"
+}
+
+private enum ShareStartError: Error, CustomStringConvertible {
+    case instanceFailed(String)
+
+    var description: String {
+        switch self {
+        case .instanceFailed(let message): return "The site could not start: \(message)"
+        }
+    }
 }

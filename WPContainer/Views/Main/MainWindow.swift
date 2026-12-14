@@ -57,6 +57,7 @@ struct MainWindow: View {
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
                 localNetworkBanner
+                openFilesBanner
                 errorBanner
             }
             .frame(maxWidth: 640)
@@ -182,6 +183,36 @@ struct MainWindow: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(.red.opacity(0.4), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+            .padding(16)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    /// The host's open file table is near `kern.maxfiles`. Not dismissible: it
+    /// clears by itself within one reconcile tick once files are released.
+    @ViewBuilder
+    private var openFilesBanner: some View {
+        if let warning = vm.systemOpenFiles?.warning {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("The Mac is running out of open files")
+                        .font(.callout.weight(.medium))
+                    Text(warning)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+            }
+            .padding(12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(.orange.opacity(0.4), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
             .padding(16)

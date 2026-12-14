@@ -42,13 +42,17 @@ public struct InstanceMetricsSample: Sendable, Equatable {
     /// Network throughput in bytes per second over the last interval.
     public let rxBytesPerSecond: Double
     public let txBytesPerSecond: Double
+    /// Host files held open by the containers' VM processes; nil when unknown.
+    public let openFiles: Int?
 
-    public init(date: Date, cpuPercent: Double, memoryBytes: UInt64, rxBytesPerSecond: Double, txBytesPerSecond: Double) {
+    public init(date: Date, cpuPercent: Double, memoryBytes: UInt64, rxBytesPerSecond: Double, txBytesPerSecond: Double,
+                openFiles: Int? = nil) {
         self.date = date
         self.cpuPercent = cpuPercent
         self.memoryBytes = memoryBytes
         self.rxBytesPerSecond = rxBytesPerSecond
         self.txBytesPerSecond = txBytesPerSecond
+        self.openFiles = openFiles
     }
 }
 
@@ -63,7 +67,8 @@ public enum InstanceMetricsSampler {
                               previous: [String: ContainerStat],
                               current: [String: ContainerStat],
                               interval: TimeInterval,
-                              at date: Date) -> InstanceMetricsSample? {
+                              at date: Date,
+                              openFiles: [String: Int] = [:]) -> InstanceMetricsSample? {
         let live = containers.compactMap { current[$0] }
         guard !live.isEmpty else { return nil }
         var cpuUsec: UInt64 = 0, rx: UInt64 = 0, tx: UInt64 = 0, memory: UInt64 = 0
@@ -82,7 +87,8 @@ public enum InstanceMetricsSampler {
                                      cpuPercent: Double(cpuUsec) / (seconds * 1_000_000) * 100,
                                      memoryBytes: memory,
                                      rxBytesPerSecond: Double(rx) / seconds,
-                                     txBytesPerSecond: Double(tx) / seconds)
+                                     txBytesPerSecond: Double(tx) / seconds,
+                                     openFiles: VMOpenFiles.total(containers: containers, counts: openFiles))
     }
 }
 

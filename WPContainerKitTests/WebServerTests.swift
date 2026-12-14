@@ -113,9 +113,56 @@ final class WebServerTests: XCTestCase {
         let siteConf = try XCTUnwrap(context["wpc-site.conf"])
         let include = try XCTUnwrap(siteConf.range(of: "include \(NginxImageService.siteConfActivePath)/*.conf;"))
         XCTAssertLessThan(include.lowerBound, try XCTUnwrap(siteConf.range(of: "location / {")).lowerBound)
+        // Large PHP response headers fit in the FastCGI buffers of the PHP location.
+        let phpLocation = try XCTUnwrap(siteConf.range(of: "location ~ \\.php$ {"))
+        let phpBlock = siteConf[phpLocation.upperBound...]
+        XCTAssertTrue(phpBlock.contains("fastcgi_buffer_size 64k;"))
+        XCTAssertTrue(phpBlock.contains("fastcgi_buffers 16 32k;"))
+        XCTAssertTrue(phpBlock.contains("fastcgi_busy_buffers_size 64k;"))
         let entrypoint = try XCTUnwrap(context["wpc-entrypoint"])
         XCTAssertTrue(entrypoint.contains("\(NginxImageService.siteConfContainerPath)/*.conf"))
         XCTAssertTrue(entrypoint.contains("nginx -t"))
+    }
+
+    func testNginxFpmWorkersAreSizedAtStart() throws {
+        let context = NginxImageService.buildContext(baseTag: "wordpress:6.8-php8.3-fpm")
+        let dockerfile = try XCTUnwrap(context["Dockerfile"])
+        XCTAssertNotNil(context["wpc-fpm-workers"])
+        XCTAssertTrue(dockerfile.contains("COPY wpc-fpm-workers /usr/local/bin/wpc-fpm-workers"))
+        XCTAssertTrue(dockerfile.contains("chmod 755 /usr/local/bin/wpc-entrypoint /usr/local/bin/wpc-fpm-workers"))
+        XCTAssertFalse(try XCTUnwrap(context["zz-wpc.conf"]).contains("pm.max_children"))
+        let entrypoint = try XCTUnwrap(context["wpc-entrypoint"])
+        XCTAssertTrue(entrypoint.contains("zz-wpc-workers.conf"))
+        XCTAssertTrue(entrypoint.contains("wpc-fpm-workers"))
+    }
+
+    func testNginxFpmWorkersScriptSizesFromMemory() throws {
+        let path = NSTemporaryDirectory() + "wpc-fpm-workers-\(UUID().uuidString)"
+        try NginxImageService.fpmWorkersScript.write(toFile: path, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+
+        func workers(_ memory: String) throws -> String {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = [path, memory]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = Pipe()
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        XCTAssertEqual(try workers(String(1_073_741_824)), "6")
+        XCTAssertEqual(try workers(String(1_127_716 * 1024)), "7")
+        XCTAssertEqual(try workers(String(2048 * 1_048_576)), "10")
+        XCTAssertEqual(try workers(String(512 * 1_048_576)), "4")
+        XCTAssertEqual(try workers(String(64 * 1_073_741_824)), "10")
+        XCTAssertEqual(try workers("0"), "4")
+        XCTAssertEqual(try workers("0800000000"), "4")
+        XCTAssertEqual(try workers(""), "5")
+        XCTAssertEqual(try workers("max"), "5")
     }
 
     // MARK: - Container args

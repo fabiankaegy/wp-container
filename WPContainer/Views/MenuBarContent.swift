@@ -23,6 +23,10 @@ struct MenuBarContent: View {
                 localNetworkWarning
                 Divider()
             }
+            if let warning = vm.systemOpenFiles?.warning {
+                openFilesWarning(warning)
+                Divider()
+            }
             if vm.activeSites.isEmpty {
                 emptyState
             } else if rowCount <= 9 {
@@ -114,6 +118,20 @@ struct MenuBarContent: View {
         .padding(.horizontal, 12).padding(.vertical, 8)
     }
 
+    private func openFilesWarning(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Running out of open files", systemImage: "exclamationmark.triangle.fill")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.orange)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
     private func sectionHeader(_ title: String) -> some View {
         Text(title.uppercased())
             .font(.caption2.weight(.bold))
@@ -175,6 +193,11 @@ private struct SiteMenuRow: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
             Spacer(minLength: 6)
+            if vm.isShareLive(site.id) {
+                Image(systemName: "link")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel("Shared")
+            }
             RunControl(status: site.status,
                        start: { vm.startSite(site) },
                        stop: { vm.stopSite(site) })
@@ -211,6 +234,11 @@ private struct EnvMenuRow: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
             Spacer(minLength: 6)
+            if vm.isShareLive(env.id) {
+                Image(systemName: "link")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel("Shared")
+            }
             RunControl(status: env.status,
                        start: { vm.startEnv(env) },
                        stop: { vm.stopEnv(env) })
