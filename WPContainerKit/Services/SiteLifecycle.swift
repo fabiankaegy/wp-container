@@ -424,8 +424,12 @@ public actor SiteLifecycle {
     /// `owner` is nil when nobody present may create it — a shared-database env
     /// started without its parent's descriptor. That's only fatal if the
     /// container isn't already up.
-    private func ensureDatabaseContainer(named name: String, owner: (any RunnableInstance)?) async throws {
+    func ensureDatabaseContainer(named name: String, owner: (any RunnableInstance)?) async throws {
         if let inFlight = dbBoots[name] { return try await inFlight.value }
+        // The boot task is registered in `dbBoots` before this method awaits
+        // anything. An `await` before that point lets another caller enter the
+        // actor, find no boot in flight and start a second `container run`.
+        //
         // The "is it running? / boot it" decision below is the one step that MUST
         // be serialised against a retirement in another process: observing
         // `isRunning` and then not booting is only sound while nobody may stop
@@ -434,9 +438,9 @@ public actor SiteLifecycle {
         // so `prepareDatabaseHost` — the worktree-create entry point — is covered
         // by the same guarantee as `startContainers`. Leases are refcounted, so
         // nesting inside a caller's lease is free.
-        await acquireDatabaseLease(name)
-        defer { releaseDatabaseLease(name) }
         let task = Task<Void, Error> { [cli] in
+            await self.acquireDatabaseLease(name)
+            defer { self.releaseDatabaseLease(name) }
             let existing = try await cli.inspect(name).first
             if let existing, existing.isRunning { return }
             guard let owner else { throw LifecycleError.sharedDatabaseUnavailable(container: name) }
