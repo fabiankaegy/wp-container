@@ -222,7 +222,7 @@ func errorCode(_ error: Error) -> String? {
 // MARK: - list
 
 struct ListCommand: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "list", abstract: "List sites and worktree envs with status/url/port.")
+    static let configuration = CommandConfiguration(commandName: "list", abstract: "List sites and worktree envs with status/url/port and the open files of running ones.")
     @OptionGroup var output: JSONOptions
 
     func run() async throws {
@@ -237,20 +237,40 @@ struct ListCommand: AsyncParsableCommand {
             for i in envelope.envs.indices {
                 envelope.envs[i].status = running.contains(envelope.envs[i].wpContainerName) ? .running : .stopped
             }
+            let fileCounts = running.isEmpty ? [:] : VMOpenFiles.countsByContainer()
+            func openFiles(_ inst: any RunnableInstance) -> Int? {
+                running.contains(inst.wpContainerName) ? VMOpenFiles.total(containers: inst.metricsContainerNames, counts: fileCounts) : nil
+            }
+            let system = SystemOpenFiles.current()
+            let warnings = [system?.warning].compactMap { $0 }
             if output.json {
                 let groupNames = Dictionary(uniqueKeysWithValues: envelope.groups.map { ($0.id, $0.name) })
-                let payload = ListJSON(sites: envelope.sites.map { SiteJSON(from: $0, group: $0.groupID.flatMap { groupNames[$0] }) },
-                                       envs: envelope.envs.map(EnvJSON.init))
-                emitLine(CLIJSON.string(payload))
+                let sites = envelope.sites.map { site -> SiteJSON in
+                    var row = SiteJSON(from: site, group: site.groupID.flatMap { groupNames[$0] })
+                    row.openFiles = openFiles(site)
+                    return row
+                }
+                let envs = envelope.envs.map { env -> EnvJSON in
+                    var row = EnvJSON(from: env)
+                    row.openFiles = openFiles(env)
+                    return row
+                }
+                emitLine(CLIJSON.string(ListJSON(sites: sites, envs: envs, system: system, warnings: warnings)))
             } else {
                 if envelope.sites.isEmpty && envelope.envs.isEmpty {
                     emitLine("No sites.")
                 }
+                func filesColumn(_ inst: any RunnableInstance) -> String {
+                    openFiles(inst).map { "  \($0) open files" } ?? ""
+                }
                 for s in envelope.sites {
-                    emitLine("\(s.status.token.padding(toLength: 8, withPad: " ", startingAt: 0))  \(s.slug)  \(s.url.absoluteString)")
+                    emitLine("\(s.status.token.padding(toLength: 8, withPad: " ", startingAt: 0))  \(s.slug)  \(s.url.absoluteString)\(filesColumn(s))")
                 }
                 for e in envelope.envs {
-                    emitLine("\(e.status.token.padding(toLength: 8, withPad: " ", startingAt: 0))  \(e.envSlug) [env]  \(e.url.absoluteString)")
+                    emitLine("\(e.status.token.padding(toLength: 8, withPad: " ", startingAt: 0))  \(e.envSlug) [env]  \(e.url.absoluteString)\(filesColumn(e))")
+                }
+                for warning in warnings {
+                    FileHandle.standardError.write(Data(("warning: \(warning)\n").utf8))
                 }
             }
         } catch {

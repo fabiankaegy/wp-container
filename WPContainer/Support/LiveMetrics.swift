@@ -2,11 +2,11 @@ import Foundation
 import Observation
 import WPContainerKit
 
-/// Rolling CPU / memory / network history for every running site and env,
-/// read from `container stats` while the main window is open (the window's
-/// `.task` owns the polling loop, so it stops with it). `container stats`
-/// itself samples for ~2.4 s, so a reading lands roughly every 3.5 s; nothing
-/// is spawned while no site or env is running.
+/// Rolling CPU / memory / network / open file history for every running site
+/// and env, read from `container stats` and libproc while the main window is
+/// open (the window's `.task` owns the polling loop, so it stops with it).
+/// `container stats` itself samples for ~2.4 s, so a reading lands roughly
+/// every 3.5 s; nothing is spawned while no site or env is running.
 @MainActor
 @Observable
 final class LiveMetrics {
@@ -39,13 +39,15 @@ final class LiveMetrics {
             return
         }
         guard let current = try? await cli.stats() else { return }
+        let openFiles = await Task.detached(priority: .utility) { VMOpenFiles.countsByContainer() }.value
         let now = Date()
         let elapsed = previousDate.map { now.timeIntervalSince($0) } ?? 0
         var next: [UUID: [InstanceMetricsSample]] = [:]
         var cpu = 0.0, memory: UInt64 = 0, rx = 0.0, tx = 0.0
         for instance in instances {
             guard let sample = InstanceMetricsSampler.sample(containers: instance.containers, previous: previous,
-                                                             current: current, interval: elapsed, at: now) else { continue }
+                                                             current: current, interval: elapsed, at: now,
+                                                             openFiles: openFiles) else { continue }
             next[instance.id] = Array(((history[instance.id] ?? []) + [sample]).suffix(Self.capacity))
             cpu += sample.cpuPercent; memory += sample.memoryBytes
             rx += sample.rxBytesPerSecond; tx += sample.txBytesPerSecond
