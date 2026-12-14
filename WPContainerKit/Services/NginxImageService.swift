@@ -31,7 +31,7 @@ public actor NginxImageService {
 
     /// Bump whenever `buildContext()` changes: the version is part of the
     /// derived tag, so images built from an older recipe are rebuilt.
-    static let recipeVersion = 3
+    static let recipeVersion = 4
 
     /// The env var that selects the multisite rewrites inside the container.
     public static let networkTypeEnvName = "WPC_NETWORK_TYPE"
