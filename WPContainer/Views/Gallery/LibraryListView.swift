@@ -23,7 +23,12 @@ struct LibraryListView: View {
 
     var body: some View {
         let groups = groupRows()
-        Table(of: LibraryRow.self, selection: selection(ignoring: Set(groups.map(\.id))),
+        // Ungrouped lists (search, Running, one group) have sites at the top
+        // level, so only rows of kind `.group` are header rows.
+        let headerIDs = Set(groups.compactMap { row -> UUID? in
+            if case .group = row.kind { return row.id } else { return nil }
+        })
+        Table(of: LibraryRow.self, selection: selection(ignoring: headerIDs),
               sortOrder: $sortOrder, columnCustomization: $columns) {
             Group {
                 TableColumn("Name", value: \.name) { nameCell($0) }
