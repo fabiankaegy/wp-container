@@ -265,9 +265,29 @@ public struct WorktreeEnv: Identifiable, Codable, Sendable, Hashable {
     /// form) for concrete `WorktreeEnv` values.
     public var adminURL: URL { url.appendingPathComponent("wp-admin") }
 
-    /// Compose the env slug from a parent slug + branch slug.
+    /// `container` accepts IDs (container names) of at most 63 characters.
+    public static let maxContainerNameLength = 63
+
+    /// The longest env slug that still fits in `wpc-<envSlug>-<suffix>` for
+    /// the longest container suffix (wp, db, and each sidecar).
+    public static var maxEnvSlugLength: Int {
+        let suffixes = ["wp", "db"] + SidecarAddons.all.map(\.containerSuffix)
+        let longest = suffixes.map(\.count).max() ?? 0
+        return maxContainerNameLength - "wpc-".count - "-".count - longest
+    }
+
+    /// Compose the env slug from a parent slug + branch slug. A slug longer
+    /// than `maxEnvSlugLength` is truncated and suffixed with `-<6-hex>`, a
+    /// STABLE hash of the full slug, so two long slugs sharing a prefix can't
+    /// collide.
     public static func makeSlug(parentSlug: String, branch: String) -> String {
-        "\(parentSlug)-wt-\(Slug.make(branch))"
+        let full = "\(parentSlug)-wt-\(Slug.make(branch))"
+        guard full.count > maxEnvSlugLength else { return full }
+        let hash = shortHash(full)
+        var head = String(full.prefix(maxEnvSlugLength - hash.count - 1)) // "-" + hash
+        // Avoid a doubled "--" before the hash.
+        while head.hasSuffix("-") { head.removeLast() }
+        return head + "-" + hash
     }
 
     /// Bind this env to `schema` on its parent site's DB server (issue #17), the
