@@ -228,6 +228,10 @@ public actor WorktreeEnvService {
         provision: Bool = true,
         isolatedDB: Bool = false
     ) async throws -> CreationOutcome {
+        // The env's folders go inside the parent's folder, which must not move
+        // during the creation.
+        let moveLock = try SiteMoveLock.acquireForStart(siteSlug: parent.slug)
+        defer { moveLock?.release() }
         let fm = FileManager.default
         // Reject `..`-laden rel paths outright (#8): the shadow mount would
         // resolve outside /var/www/html inside the container.

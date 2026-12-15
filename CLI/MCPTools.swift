@@ -190,5 +190,11 @@ enum MCPTools {
         Tool(name: "share_status",
              description: "Show whether a site or environment is shared publicly and on which URL. Without `slug`, lists every site and environment that has share settings. The password is never included; share_start returns it. Returns a list of {instance, state, url, provider, temporary, error}.",
              inputSchema: obj(["slug": str("Site or environment slug. Omit to list all shares.")])),
+        Tool(name: "site_move",
+             description: "Move a site's folder into another folder; the folder keeps its name (parent /Users/me/Sites moves it to /Users/me/Sites/<folder>). Running containers of the site and its worktree environments stop before the move and start again after it. Updates the stored paths, the wp shim, the agent-tools files and the git worktree links. Refuses an archived site, an existing destination, or a site that is starting, stopping or moving. Nothing can start the site or its environments during the move. A failed move puts the folder back and starts again what was running; the error (`move_failed`, or `move_rollback_failed` when the folder could not go back) says where the files are. The working directory of an agent inside the old folder is gone after the move. Returns {slug, from, path, restarted, warnings}.",
+             inputSchema: obj([
+                "parent": str("Absolute path of the folder to move the site into."),
+                "slug": str("Site slug (defaults to the scoped site). Worktree environments can't be moved."),
+             ], required: ["parent"])),
     ]
 }

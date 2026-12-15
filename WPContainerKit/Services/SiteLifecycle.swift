@@ -547,6 +547,8 @@ public actor SiteLifecycle {
                                    dbProvider: (any RunnableInstance)?) async throws {
         let startLock = await acquireStartLock(inst)
         defer { startLock?.release() }
+        let moveLock = try await acquireMoveLock(inst)
+        defer { moveLock?.release() }
         _ = try await startContainers(inst, pullPolicy: pullPolicy, dbProvider: dbProvider)
         markRunning(inst.instanceID)
     }
@@ -560,6 +562,25 @@ public actor SiteLifecycle {
                                           timeout: InstanceStartLock.timeout)
         if lock == nil {
             Self.log.warning("start-lock: proceeding without the cross-process lock for \(inst.containerSlug, privacy: .public)")
+        }
+        return lock
+    }
+
+    /// Hold the site's move lock (see `SiteMoveLock`) for the whole start.
+    /// Throws `SiteMover.Failure.moving` while the site moves, and
+    /// `SiteMover.Failure.moved` when the folder moved after the caller read
+    /// the instance: a start with the old path puts a new install there.
+    private func acquireMoveLock(_ inst: any RunnableInstance) async throws -> FileLock? {
+        let lock = try SiteMoveLock.acquireForStart(siteSlug: inst.siteSlug)
+        // An instance that is not in the store yet, such as an env in
+        // creation, has no stored path to compare.
+        guard let envelope = try? await persistence.load(),
+              let stored: any RunnableInstance = envelope.sites.first(where: { $0.id == inst.instanceID })
+                ?? envelope.envs.first(where: { $0.id == inst.instanceID }) else { return lock }
+        let storedFolder = SiteMover.lexicalPath(stored.wordpressFolder)
+        if storedFolder != SiteMover.lexicalPath(inst.wordpressFolder) {
+            lock?.release()
+            throw SiteMover.Failure.moved(slug: inst.containerSlug, path: storedFolder)
         }
         return lock
     }
@@ -578,6 +599,8 @@ public actor SiteLifecycle {
     private func startSiteCore(_ site: Site, pullPolicy: PullPolicy = .ifMissing) async throws -> Bool {
         let startLock = await acquireStartLock(site)
         defer { startLock?.release() }
+        let moveLock = try await acquireMoveLock(site)
+        defer { moveLock?.release() }
         let dbHost = try await startContainers(site, pullPolicy: pullPolicy)
         var provisioned = site.provisioned
         if !provisioned {

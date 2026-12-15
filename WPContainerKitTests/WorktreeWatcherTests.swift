@@ -153,6 +153,27 @@ final class WorktreeWatcherTests: XCTestCase {
         await watcher.stop()
     }
 
+    func testWaitsWhileTheRepoIsPaused() async throws {
+        let (repo, main) = try makeWatchedRepo()
+        let checkout = tempRoot.appendingPathComponent("wt/feature", isDirectory: true)
+        try git(["worktree", "add", "-q", "-b", "feature", checkout.path], in: main)
+        let env = adoptedEnv(makeSite("blog", id: repo.siteID), checkout: checkout, branch: "feature")
+
+        let recorder = Recorder()
+        await recorder.addEnv(env)
+        await recorder.setPaused(true)
+        let watcher = makeWatcher(recorder)
+        await watcher.watch([repo])
+        try git(["worktree", "remove", checkout.path], in: main)
+        try await Task.sleep(for: .milliseconds(500))
+        let settledWhilePaused = await recorder.settled
+        XCTAssertEqual(settledWhilePaused, [])
+
+        await recorder.setPaused(false)
+        try await waitFor { await recorder.settled == [env.id] }
+        await watcher.stop()
+    }
+
     func testDoesNotRetryFailedAdoptWhileGitListsIt() async throws {
         let (repo, main) = try makeWatchedRepo()
         let broken = tempRoot.appendingPathComponent("wt/broken", isDirectory: true)
@@ -190,6 +211,7 @@ final class WorktreeWatcherTests: XCTestCase {
         private(set) var adopted: [String] = []
         private(set) var settled: [UUID] = []
         private var envs: [WorktreeEnv] = []
+        private var paused = false
         private let adoptSucceeds: Bool
 
         init(adoptSucceeds: Bool = true) { self.adoptSucceeds = adoptSucceeds }
@@ -201,13 +223,16 @@ final class WorktreeWatcherTests: XCTestCase {
             return adoptSucceeds
         }
         func settle(_ env: WorktreeEnv) { settled.append(env.id) }
+        func setPaused(_ value: Bool) { paused = value }
+        func isPaused() -> Bool { paused }
     }
 
     private func makeWatcher(_ recorder: Recorder) -> WorktreeWatcher {
-        WorktreeWatcher(git: GitService(), debounce: .milliseconds(100), actions: .init(
+        WorktreeWatcher(git: GitService(), debounce: .milliseconds(100), pausedRetry: .milliseconds(100), actions: .init(
             envs: { await recorder.currentEnvs() },
             adopt: { await recorder.adopt($0) },
-            settle: { await recorder.settle($0) }))
+            settle: { await recorder.settle($0) },
+            paused: { _ in await recorder.isPaused() }))
     }
 
     private func waitFor(timeout: Duration = .seconds(5), _ condition: () async -> Bool,

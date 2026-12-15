@@ -93,13 +93,19 @@ public actor WorktreeWatcher {
         public var adopt: @Sendable (URL) async -> Bool
         /// Settle the env, whose checkout is gone.
         public var settle: @Sendable (WorktreeEnv) async -> Void
+        /// Whether looks at the repo wait, such as while its site moves: git
+        /// then lists worktree paths that changed, and the store has the new
+        /// ones. A look that waits is tried again after `pausedRetry`.
+        public var paused: @Sendable (WatchedRepo) async -> Bool
 
         public init(envs: @escaping @Sendable () async -> [WorktreeEnv],
                     adopt: @escaping @Sendable (URL) async -> Bool,
-                    settle: @escaping @Sendable (WorktreeEnv) async -> Void) {
+                    settle: @escaping @Sendable (WorktreeEnv) async -> Void,
+                    paused: @escaping @Sendable (WatchedRepo) async -> Bool = { _ in false }) {
             self.envs = envs
             self.adopt = adopt
             self.settle = settle
+            self.paused = paused
         }
     }
 
@@ -115,6 +121,7 @@ public actor WorktreeWatcher {
 
     private let git: GitService
     private let debounce: Duration
+    private let pausedRetry: Duration
     private let actions: Actions
     private let queue = DispatchQueue(label: "wp-container.worktree-watcher")
 
@@ -128,9 +135,11 @@ public actor WorktreeWatcher {
     /// Envs with a settle in flight.
     private var settling: Set<UUID> = []
 
-    public init(git: GitService, debounce: Duration = .seconds(1), actions: Actions) {
+    public init(git: GitService, debounce: Duration = .seconds(1), pausedRetry: Duration = .seconds(1),
+                actions: Actions) {
         self.git = git
         self.debounce = debounce
+        self.pausedRetry = pausedRetry
         self.actions = actions
     }
 
@@ -232,14 +241,25 @@ public actor WorktreeWatcher {
 
     /// Compare the repo's worktrees with the store, then start each adopt and
     /// settle the plan asks for. A repo git cannot read is skipped, so a
-    /// failing `git` never settles every env of the repo.
+    /// failing `git` never settles every env of the repo. A paused repo is
+    /// looked at again later.
     func look(at repo: WatchedRepo) async {
+        guard sources[repo] != nil else { return }
+        if await actions.paused(repo) {
+            if sources[repo] != nil { scheduleLook(at: repo, after: pausedRetry) }
+            return
+        }
         guard sources[repo] != nil,
               let paths = try? await git.worktreePaths(repo: repo.mainCheckout), !paths.isEmpty else { return }
         let envs = await actions.envs()
         guard sources[repo] != nil else { return }
         let linked = Array(paths.dropFirst())
         let plan = WorktreeSyncPlan.make(repo: repo, linkedWorktrees: linked, envs: envs)
+        // A move that started during the reads makes the plan wrong.
+        if !plan.settle.isEmpty || !plan.adopt.isEmpty, await actions.paused(repo) {
+            if sources[repo] != nil { scheduleLook(at: repo, after: pausedRetry) }
+            return
+        }
         let listed = Set(linked.map { WorktreeSyncPlan.normalized(URL(fileURLWithPath: $0, isDirectory: true)) })
         failed[repo] = failed[repo]?.intersection(listed)
 
