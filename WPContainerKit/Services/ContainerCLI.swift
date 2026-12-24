@@ -11,6 +11,26 @@ public struct ContainerCLIError: Error, Sendable, CustomStringConvertible {
         let detail = stderr.isEmpty ? stdout : stderr
         return "`container \(command.joined(separator: " "))` failed (exit \(exitCode)): \(detail.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
+
+    /// `description` with the output cut down to the line that names the failure.
+    public var summary: String {
+        let line = Self.decisiveLine(in: stderr) ?? Self.decisiveLine(in: stdout) ?? ""
+        return "`container \(command.joined(separator: " "))` failed (exit \(exitCode)): \(line)"
+    }
+
+    /// The line of a command's output that names its failure: a PHP fatal error,
+    /// else a WP-CLI `Error:`, else the first line that is not a PHP notice.
+    /// PHP prints deprecations and notices before the error that stops the run.
+    static func decisiveLine(in output: String) -> String? {
+        let lines = output.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let notices = ["Deprecated:", "Notice:", "Warning:"]
+        return lines.first { $0.contains("Fatal error:") }
+            ?? lines.first { $0.hasPrefix("Error:") }
+            ?? lines.first { line in !notices.contains { line.contains($0) } }
+            ?? lines.first
+    }
 }
 
 /// Actor wrapping every invocation of `/usr/local/bin/container`.

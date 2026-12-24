@@ -66,6 +66,7 @@ public enum DatabaseImportError: Error, Sendable, CustomStringConvertible, Local
 
     /// The first non-empty line of an arbitrary error's best description.
     static func firstLine(of error: Error) -> String {
+        if let e = error as? ContainerCLIError { return e.summary }
         let full = fullText(of: error)
         for raw in full.split(whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespaces)

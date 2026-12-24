@@ -67,7 +67,13 @@ public enum TestSuite {
     }
 
     public static func libraryFolder(for inst: any RunnableInstance, version: String) -> URL {
-        phpunitFolder(for: inst).appendingPathComponent("wp-phpunit-\(version)", isDirectory: true)
+        phpunitFolder(for: inst).appendingPathComponent("wp-phpunit-\(libraryTag(forWordPress: version))", isDirectory: true)
+    }
+
+    /// The `wp-phpunit` tag for a WordPress version. WordPress calls a major
+    /// release `7.2`; its tag is `7.2.0`.
+    static func libraryTag(forWordPress version: String) -> String {
+        version.wholeMatch(of: /\d+\.\d+/) == nil ? version : "\(version).0"
     }
 
     /// `$wp_version` from `wp-includes/version.php`.
@@ -120,7 +126,7 @@ public enum TestSuite {
     public static func ensureLibrary(for inst: any RunnableInstance, version: String) async throws -> URL {
         let library = libraryFolder(for: inst, version: version)
         if !FileManager.default.fileExists(atPath: library.appendingPathComponent("includes/bootstrap.php").path) {
-            try await download(version: version, into: phpunitFolder(for: inst))
+            try await download(version: libraryTag(forWordPress: version), into: phpunitFolder(for: inst))
         }
         try PrependService.writeIfDiffers(configContents, to: library.appendingPathComponent(configFileName))
         return library

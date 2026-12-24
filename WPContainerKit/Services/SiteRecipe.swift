@@ -537,17 +537,28 @@ public enum SiteRecipe {
         return args
     }
 
+    /// WP-CLI flags that boot WordPress without the project's plugins and themes.
+    static let skipProjectCodeFlags = ["--skip-plugins", "--skip-themes"]
+
     /// Set `home`/`siteurl` to an arbitrary URL + flush cache — used to finish
-    /// a URL migration (`EnvURLMigrator`) and a database import.
-    public static func wpSetURLsArgs(_ inst: any RunnableInstance, dbHost: String, url: String) -> [String] {
+    /// a URL migration (`EnvURLMigrator`) and a database import. Plugins and
+    /// themes are skipped, so a fatal error in the project's code cannot stop it.
+    /// `sidecarEnvironment` lets an object-cache drop-in reach Redis.
+    public static func wpSetURLsArgs(_ inst: any RunnableInstance, dbHost: String, url: String,
+                                     sidecarEnvironment: [String] = []) -> [String] {
         var args = wpCLIBaseArgs(inst, dbHost: dbHost)
+        for assignment in sidecarEnvironment {
+            args += ["-e", assignment]
+        }
         args += phpConfArgs(inst)
         // sh -c inside the wp-cli container chains the three commands; the host
         // side is still a plain argument array (no host shell interpolation).
         args += [
             cliImage(for: inst),
             "sh", "-c",
-            "wp option update home '\(url)' && wp option update siteurl '\(url)' && wp cache flush",
+            ["option update home '\(url)'", "option update siteurl '\(url)'", "cache flush"]
+                .map { "wp \($0) \(skipProjectCodeFlags.joined(separator: " "))" }
+                .joined(separator: " && "),
         ]
         return args
     }
@@ -764,11 +775,14 @@ public enum SiteRecipe {
     ///   changes wording too (`… to be made`), which
     ///   `EnvURLMigration.parseReplacementCount` accounts for.
     public static func wpSearchReplaceArgs(_ inst: any RunnableInstance, dbHost: String, source: String, target: String,
-                                           network: Bool = false, dryRun: Bool = false) -> [String] {
+                                           network: Bool = false, dryRun: Bool = false,
+                                           skipProjectCode: Bool = false,
+                                           sidecarEnvironment: [String] = []) -> [String] {
         var wpArgs = ["search-replace", source, target, "--all-tables", "--precise"]
         if network { wpArgs.append("--network") }
         if dryRun { wpArgs.append("--dry-run") }
-        return wpProxyArgs(inst, dbHost: dbHost, wpArgs: wpArgs)
+        if skipProjectCode { wpArgs += skipProjectCodeFlags }
+        return wpProxyArgs(inst, dbHost: dbHost, wpArgs: wpArgs, sidecarEnvironment: sidecarEnvironment)
     }
 
     /// `wp db query "<sql>"` — arbitrary parameterized-by-string SQL (the scrub

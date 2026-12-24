@@ -77,6 +77,13 @@ final class TestSuiteTests: XCTestCase {
                        site.path.appendingPathComponent("phpunit/wp-phpunit-6.9.1").path)
     }
 
+    func testMajorReleaseUsesThePatchZeroTag() {
+        XCTAssertEqual(TestSuite.libraryTag(forWordPress: "7.2"), "7.2.0")
+        XCTAssertEqual(TestSuite.libraryTag(forWordPress: "7.1.5"), "7.1.5")
+        XCTAssertEqual(TestSuite.libraryTag(forWordPress: "7.3-beta1"), "7.3-beta1")
+        XCTAssertEqual(TestSuite.libraryFolder(for: makeSite(), version: "7.2").lastPathComponent, "wp-phpunit-7.2.0")
+    }
+
     func testConfigRequiresATestSchema() {
         let config = TestSuite.configContents
         XCTAssertTrue(config.contains("$wpc_tests_db = getenv( 'WPC_TESTS_DB_NAME' );"))
