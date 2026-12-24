@@ -384,16 +384,22 @@ public actor DatabaseImportService {
         }
         try FileManager.default.moveItem(at: backupStagedURL, to: backupURL)
 
+        // Lets an object-cache drop-in reach Redis from the one-shot runs.
+        let sidecarEnvironment = await SidecarAddons.environment(for: inst, cli: cli)
+
         // From here on, ANY failure (including the import itself) attempts a
         // rollback before rethrowing — the DB may already be half-written.
         var currentPhase: DBImportPhase = .importing
         do {
             progress(.importing)
             try await importSQL(inst, dbHost: dbHost, containerPath: containerDumpPath)
+            // WordPress must not read options cached from the replaced database.
+            await RedisService.flush(inst, cli: cli)
 
             currentPhase = .urlMigration
             progress(.urlMigration)
-            let migration = try await migrateURLs(inst: inst, publicURL: publicURL, dbHost: dbHost, override: options.sourceURLOverride)
+            let migration = try await migrateURLs(inst: inst, publicURL: publicURL, dbHost: dbHost, override: options.sourceURLOverride,
+                                                  sidecarEnvironment: sidecarEnvironment)
 
             var usersScrubbed = 0
             var usersPreserved = 0
@@ -402,6 +408,7 @@ public actor DatabaseImportService {
                 currentPhase = .scrubbing
                 progress(.scrubbing)
                 (usersScrubbed, usersPreserved, commentsRemoved) = try await scrub(inst: inst, dbHost: dbHost, options: options)
+                await RedisService.flush(inst, cli: cli)
             }
 
             currentPhase = .media
@@ -411,12 +418,12 @@ public actor DatabaseImportService {
             if options.createAdmin {
                 currentPhase = .admin
                 progress(.admin)
-                try await ensureAdmin(inst: inst, dbHost: dbHost)
+                try await ensureAdmin(inst: inst, dbHost: dbHost, sidecarEnvironment: sidecarEnvironment)
             }
 
             currentPhase = .finishing
             progress(.finishing)
-            try await cli.run(SiteRecipe.wpCacheFlushArgs(inst, dbHost: dbHost))
+            try await cli.run(SiteRecipe.wpCacheFlushArgs(inst, dbHost: dbHost, sidecarEnvironment: sidecarEnvironment))
             await RedisService.flush(inst, cli: cli)
 
             return DBImportSummary(
@@ -446,12 +453,14 @@ public actor DatabaseImportService {
 
     // MARK: - URL migration
 
-    private func migrateURLs(inst: any RunnableInstance, publicURL: URL, dbHost: String, override: String?)
+    private func migrateURLs(inst: any RunnableInstance, publicURL: URL, dbHost: String, override: String?,
+                             sidecarEnvironment: [String])
         async throws -> (source: String?, local: String, replacements: Int?) {
         let localURL = publicURL.absoluteString
         var source = override
         if source == nil {
-            let raw = try await cli.run(SiteRecipe.wpOptionGetArgs(inst, dbHost: dbHost, option: "home"))
+            let raw = try await cli.run(SiteRecipe.wpOptionGetArgs(inst, dbHost: dbHost, option: "home",
+                                                                  sidecarEnvironment: sidecarEnvironment))
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             source = trimmed.isEmpty ? nil : trimmed
         }
@@ -459,7 +468,8 @@ public actor DatabaseImportService {
             return (source, localURL, nil)
         }
 
-        let primaryOutput = try await cli.run(SiteRecipe.wpSearchReplaceArgs(inst, dbHost: dbHost, source: sourceURL, target: localURL))
+        let primaryOutput = try await cli.run(SiteRecipe.wpSearchReplaceArgs(inst, dbHost: dbHost, source: sourceURL, target: localURL,
+                                                                    sidecarEnvironment: sidecarEnvironment))
         var total = 0
         var anyParsed = false
         if let count = EnvURLMigration.parseReplacementCount(primaryOutput) {
@@ -475,7 +485,8 @@ public actor DatabaseImportService {
             let srcRelative = "//\(srcHost)" + (srcPort.map { ":\($0)" } ?? "")
             let tgtRelative = "//\(tgtHost)" + (tgtPort.map { ":\($0)" } ?? "")
             if srcRelative != tgtRelative {
-                if let out = try? await cli.run(SiteRecipe.wpSearchReplaceArgs(inst, dbHost: dbHost, source: srcRelative, target: tgtRelative)),
+                if let out = try? await cli.run(SiteRecipe.wpSearchReplaceArgs(inst, dbHost: dbHost, source: srcRelative, target: tgtRelative,
+                                                                    sidecarEnvironment: sidecarEnvironment)),
                    let count = EnvURLMigration.parseReplacementCount(out) {
                     total += count
                     anyParsed = true
@@ -484,7 +495,8 @@ public actor DatabaseImportService {
             let srcBareHost = String(srcRelative.dropFirst(2))
             let tgtBareHost = String(tgtRelative.dropFirst(2))
             if srcBareHost != tgtBareHost, srcBareHost != sourceURL {
-                if let out = try? await cli.run(SiteRecipe.wpSearchReplaceArgs(inst, dbHost: dbHost, source: srcBareHost, target: tgtBareHost)),
+                if let out = try? await cli.run(SiteRecipe.wpSearchReplaceArgs(inst, dbHost: dbHost, source: srcBareHost, target: tgtBareHost,
+                                                                    sidecarEnvironment: sidecarEnvironment)),
                    let count = EnvURLMigration.parseReplacementCount(out) {
                     total += count
                     anyParsed = true
@@ -495,7 +507,10 @@ public actor DatabaseImportService {
         // Belt-and-braces (mirrors `SiteRecipe.wpSetURLsArgs`, used for HTTPS
         // toggling): make sure home/siteurl land on the local URL regardless of
         // whether search-replace's row-scan touched the `options` table oddly.
-        try await cli.run(SiteRecipe.wpSetURLsArgs(inst, dbHost: dbHost, url: localURL))
+        // The flush keeps it from comparing against options cached before that.
+        await RedisService.flush(inst, cli: cli)
+        try await cli.run(SiteRecipe.wpSetURLsArgs(inst, dbHost: dbHost, url: localURL,
+                                                   sidecarEnvironment: sidecarEnvironment))
 
         return (sourceURL, localURL, anyParsed ? total : nil)
     }
@@ -572,13 +587,14 @@ public actor DatabaseImportService {
 
     // MARK: - Local admin
 
-    private func ensureAdmin(inst: any RunnableInstance, dbHost: String) async throws {
-        let existing = try await cli.runCapturing(SiteRecipe.wpUserGetArgs(inst, dbHost: dbHost, user: SiteRecipe.adminUser))
+    private func ensureAdmin(inst: any RunnableInstance, dbHost: String, sidecarEnvironment: [String]) async throws {
+        let existing = try await cli.runCapturing(SiteRecipe.wpUserGetArgs(inst, dbHost: dbHost, user: SiteRecipe.adminUser,
+                                                                          sidecarEnvironment: sidecarEnvironment))
         if existing.succeeded {
-            try await cli.run(SiteRecipe.wpUserUpdateAdminPasswordArgs(inst, dbHost: dbHost))
-            try await cli.run(SiteRecipe.wpUserSetRoleAdminArgs(inst, dbHost: dbHost))
+            try await cli.run(SiteRecipe.wpUserUpdateAdminPasswordArgs(inst, dbHost: dbHost, sidecarEnvironment: sidecarEnvironment))
+            try await cli.run(SiteRecipe.wpUserSetRoleAdminArgs(inst, dbHost: dbHost, sidecarEnvironment: sidecarEnvironment))
         } else {
-            try await cli.run(SiteRecipe.wpUserCreateAdminArgs(inst, dbHost: dbHost))
+            try await cli.run(SiteRecipe.wpUserCreateAdminArgs(inst, dbHost: dbHost, sidecarEnvironment: sidecarEnvironment))
         }
     }
 
@@ -625,6 +641,7 @@ public actor DatabaseImportService {
             try FileManager.default.copyItem(at: backupURL, to: rollbackFile)
             defer { try? FileManager.default.removeItem(at: rollbackFile) }
             try await importSQL(inst, dbHost: dbHost, containerPath: "/var/www/html/.wpc-import/rollback.sql")
+            await RedisService.flush(inst, cli: cli)
             return true
         } catch {
             return false
