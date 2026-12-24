@@ -28,6 +28,7 @@ struct WPContainerCLI: AsyncParsableCommand {
             ShimCommand.self,
             HTTPSCommand.self,
             MountCommand.self,
+            PrependCommand.self,
             ProxyCommand.self,
             XdebugCommand.self,
             WebServerCommand.self,
@@ -182,6 +183,7 @@ func failCommand(_ error: Error, json: Bool) -> ExitCode {
     let cliError = (error as? CLIErrorJSON)
         ?? (error as? SiteMounts.Failure)?.cliError
         ?? (error as? SiteMover.Failure)?.cliError
+        ?? (error as? PrependFiles.Failure)?.cliError
         ?? errorCode(error).map { CLIErrorJSON($0, detail: humanText(error)) }
         ?? CLIErrorJSON(humanText(error))
     if json {
