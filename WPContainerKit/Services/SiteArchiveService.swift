@@ -294,7 +294,8 @@ public actor SiteArchiveService {
             warnings += urlReport.warnings
 
             try enter(.applyingSettings)
-            let flushed = (try? await cli.runCapturing(SiteRecipe.wpCacheFlushArgs(site, dbHost: dbHost)))?.succeeded ?? false
+            let flushed = (try? await cli.runCapturing(SiteRecipe.wpCacheFlushArgs(
+                site, dbHost: dbHost, sidecarEnvironment: SidecarAddons.environment(for: site, cli: cli))))?.succeeded ?? false
             if !flushed { warnings.append("The WordPress object cache could not be flushed.") }
             await RedisService.flush(site, cli: cli)
             if site.httpsEnabled || site.customDomain != nil {

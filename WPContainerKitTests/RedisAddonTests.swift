@@ -54,7 +54,7 @@ final class RedisAddonTests: XCTestCase {
         XCTAssertEqual(Array(bare.suffix(2)), ["--skip-plugins", "--skip-themes"])
     }
 
-    func testDatabaseImportCommandsReachRedis() throws {
+    func testOneShotWPCLICommandsReachRedis() throws {
         let site = makeSite()
         let env = ["WPC_REDIS_HOST=10.0.0.7"]
         let host = "10.0.0.2"
@@ -65,6 +65,8 @@ final class RedisAddonTests: XCTestCase {
             SiteRecipe.wpUserUpdateAdminPasswordArgs(site, dbHost: host, sidecarEnvironment: env),
             SiteRecipe.wpUserSetRoleAdminArgs(site, dbHost: host, sidecarEnvironment: env),
             SiteRecipe.wpCacheFlushArgs(site, dbHost: host, sidecarEnvironment: env),
+            SiteRecipe.wpSiteListArgs(site, dbHost: host, sidecarEnvironment: env),
+            SiteRecipe.wpCoreUpdateArgs(site, dbHost: host, sidecarEnvironment: env),
         ]
         for args in commands {
             let imageIndex = try XCTUnwrap(args.firstIndex(of: SiteRecipe.cliImage(for: site)))

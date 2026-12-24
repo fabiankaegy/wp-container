@@ -476,8 +476,11 @@ enum MCPToolDispatch {
             "loginHint": "Use the login_link tool for a one-time browser login URL instead of the wp-login form.",
         ]
         if isUp, let host = try? await dbHost(for: site, ctx: ctx) {
-            let plugins = try? await ctx.cli.runCapturing(SiteRecipe.wpProxyArgs(site, dbHost: host, wpArgs: ["plugin", "list", "--status=active", "--field=name"]))
-            let theme = try? await ctx.cli.runCapturing(SiteRecipe.wpProxyArgs(site, dbHost: host, wpArgs: ["theme", "list", "--status=active", "--field=name"]))
+            let sidecarEnvironment = await SidecarAddons.environment(for: site, cli: ctx.cli)
+            let plugins = try? await ctx.cli.runCapturing(SiteRecipe.wpProxyArgs(site, dbHost: host, wpArgs: ["plugin", "list", "--status=active", "--field=name"],
+                                                                                sidecarEnvironment: sidecarEnvironment))
+            let theme = try? await ctx.cli.runCapturing(SiteRecipe.wpProxyArgs(site, dbHost: host, wpArgs: ["theme", "list", "--status=active", "--field=name"],
+                                                                              sidecarEnvironment: sidecarEnvironment))
             payload["activePlugins"] = (plugins?.stdout ?? "").split(separator: "\n").map(String.init)
             payload["activeTheme"] = (theme?.stdout ?? "").split(separator: "\n").map(String.init).first ?? NSNull()
         }
@@ -523,14 +526,16 @@ enum MCPToolDispatch {
         let password = args["password"]?.stringValue ?? randomPassword()
         let site = try await resolveSite(slug, ctx: ctx)
         let host = try await dbHost(for: site, ctx: ctx)
+        let sidecarEnvironment = await SidecarAddons.environment(for: site, cli: ctx.cli)
         // Detect an existing login up front for a clear, actionable error.
-        let existing = try await ctx.cli.runCapturing(SiteRecipe.wpProxyArgs(site, dbHost: host, wpArgs: ["user", "get", user, "--field=user_login"]))
+        let existing = try await ctx.cli.runCapturing(SiteRecipe.wpProxyArgs(site, dbHost: host, wpArgs: ["user", "get", user, "--field=user_login"],
+                                                                             sidecarEnvironment: sidecarEnvironment))
         if existing.exitCode == 0 {
             throw ToolError("user_exists", "A user '\(user)' already exists. Use login_link to log in as them, or pick another login.")
         }
         let result = try await ctx.cli.runCapturing(SiteRecipe.wpProxyArgs(site, dbHost: host, wpArgs: [
             "user", "create", user, email, "--role=\(role)", "--user_pass=\(password)",
-        ]))
+        ], sidecarEnvironment: sidecarEnvironment))
         guard result.exitCode == 0 else {
             throw ToolError("create_failed", result.stderr.isEmpty ? result.stdout : result.stderr)
         }

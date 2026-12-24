@@ -151,17 +151,20 @@ public struct SiteURLReconciler: Sendable {
             }
         }
         let scheme = https ? "https" : "http"
+        let sidecarEnvironment = await SidecarAddons.environment(for: site, cli: cli)
         for authority in plan.schemeFixes {
             let pass = SiteURLReconciliation.schemePass(authority: authority, scheme: scheme)
             let args = SiteRecipe.wpSearchReplaceArgs(site, dbHost: dbHost, source: pass.source,
-                                                      target: pass.target, network: multisite)
+                                                      target: pass.target, network: multisite,
+                                                      sidecarEnvironment: sidecarEnvironment)
             let result = try? await cli.runCapturing(args)
             if result?.succeeded != true {
                 warnings.append("Could not replace \(pass.source) with \(pass.target).")
             }
         }
         if changed {
-            _ = try? await cli.runCapturing(SiteRecipe.wpCacheFlushArgs(site, dbHost: dbHost))
+            _ = try? await cli.runCapturing(SiteRecipe.wpCacheFlushArgs(site, dbHost: dbHost,
+                                                                          sidecarEnvironment: sidecarEnvironment))
             await RedisService.flush(site, cli: cli)
         }
         if warnings.isEmpty { try? await recordApplied(url, for: site.id) }
