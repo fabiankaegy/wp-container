@@ -37,7 +37,8 @@ public enum NetworkHostsService {
     public static func discover(_ site: Site, cli: ContainerCLI) async -> [String]? {
         guard site.networkType.isMultisite,
               let dbHost = try? await cli.ipAddress(of: site.dbContainerName), !dbHost.isEmpty,
-              let result = try? await cli.runCapturing(SiteRecipe.wpSiteListArgs(site, dbHost: dbHost)),
+              let result = try? await cli.runCapturing(SiteRecipe.wpSiteListArgs(
+                  site, dbHost: dbHost, sidecarEnvironment: SidecarAddons.environment(for: site, cli: cli))),
               result.succeeded else { return nil }
         return hosts(fromSiteList: result.stdout, for: site)
     }

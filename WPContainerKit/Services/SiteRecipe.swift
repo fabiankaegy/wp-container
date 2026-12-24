@@ -514,16 +514,19 @@ public enum SiteRecipe {
     }
 
     /// `wp site list --format=json` for the multisite subsites list (§2j).
-    public static func wpSiteListArgs(_ inst: any RunnableInstance, dbHost: String) -> [String] {
-        var args = wpCLIBaseArgs(inst, dbHost: dbHost)
-        args += phpConfArgs(inst)
-        args += [cliImage(for: inst), "wp", "site", "list", "--format=json"]
-        return args
+    public static func wpSiteListArgs(_ inst: any RunnableInstance, dbHost: String,
+                                      sidecarEnvironment: [String] = []) -> [String] {
+        wpProxyArgs(inst, dbHost: dbHost, wpArgs: ["site", "list", "--format=json"],
+                    sidecarEnvironment: sidecarEnvironment)
     }
 
     /// `wp core update` (+ database) for the "Update WordPress core" action (§2k).
-    public static func wpCoreUpdateArgs(_ inst: any RunnableInstance, dbHost: String) -> [String] {
+    public static func wpCoreUpdateArgs(_ inst: any RunnableInstance, dbHost: String,
+                                        sidecarEnvironment: [String] = []) -> [String] {
         var args = wpCLIBaseArgs(inst, dbHost: dbHost)
+        for assignment in sidecarEnvironment {
+            args += ["-e", assignment]
+        }
         args += phpConfArgs(inst)
         args += [cliImage(for: inst), "sh", "-c", "wp core update && wp core update-db"]
         return args

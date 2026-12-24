@@ -627,7 +627,8 @@ public final class AppViewModel {
                 return
             }
             do {
-                try await cli.run(SiteRecipe.wpCoreUpdateArgs(site, dbHost: dbHost))
+                try await cli.run(SiteRecipe.wpCoreUpdateArgs(
+                    site, dbHost: dbHost, sidecarEnvironment: SidecarAddons.environment(for: site, cli: cli)))
                 notifications.notifyCoreUpdated(name: site.name)
             }
             catch { lastError = SiteLifecycleErrorText(error) }
@@ -655,7 +656,8 @@ public final class AppViewModel {
     public func subsites(_ site: Site) async -> [(blogID: String, url: String)] {
         guard site.networkType.isMultisite,
               let dbHost = try? await cli.ipAddress(of: site.dbContainerName), !dbHost.isEmpty,
-              let result = try? await cli.runCapturing(SiteRecipe.wpSiteListArgs(site, dbHost: dbHost)),
+              let result = try? await cli.runCapturing(SiteRecipe.wpSiteListArgs(
+                  site, dbHost: dbHost, sidecarEnvironment: SidecarAddons.environment(for: site, cli: cli))),
               let data = result.stdout.data(using: .utf8),
               let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
         if let hosts = NetworkHostsService.hosts(fromSiteList: result.stdout, for: site) {
