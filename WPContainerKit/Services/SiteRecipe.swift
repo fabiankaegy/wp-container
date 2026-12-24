@@ -762,8 +762,9 @@ public enum SiteRecipe {
     }
 
     /// `wp option get <option>` — used to read the imported dump's `home` URL.
-    public static func wpOptionGetArgs(_ inst: any RunnableInstance, dbHost: String, option: String) -> [String] {
-        wpProxyArgs(inst, dbHost: dbHost, wpArgs: ["option", "get", option])
+    public static func wpOptionGetArgs(_ inst: any RunnableInstance, dbHost: String, option: String,
+                                       sidecarEnvironment: [String] = []) -> [String] {
+        wpProxyArgs(inst, dbHost: dbHost, wpArgs: ["option", "get", option], sidecarEnvironment: sidecarEnvironment)
     }
 
     /// `wp search-replace <source> <target> --all-tables --precise` — the URL
@@ -796,34 +797,41 @@ public enum SiteRecipe {
 
     /// `wp user get <user>` — existence check (non-zero exit ⇒ absent). Use
     /// `ContainerCLI.runCapturing` so a missing user doesn't throw.
-    public static func wpUserGetArgs(_ inst: any RunnableInstance, dbHost: String, user: String) -> [String] {
-        wpProxyArgs(inst, dbHost: dbHost, wpArgs: ["user", "get", user])
+    public static func wpUserGetArgs(_ inst: any RunnableInstance, dbHost: String, user: String,
+                                     sidecarEnvironment: [String] = []) -> [String] {
+        wpProxyArgs(inst, dbHost: dbHost, wpArgs: ["user", "get", user], sidecarEnvironment: sidecarEnvironment)
     }
 
     /// `wp user create <adminUser> <adminEmail> --role=administrator --user_pass=<adminPassword>`
     /// — the importer's "Local admin" step when the login doesn't already exist.
-    public static func wpUserCreateAdminArgs(_ inst: any RunnableInstance, dbHost: String) -> [String] {
+    public static func wpUserCreateAdminArgs(_ inst: any RunnableInstance, dbHost: String,
+                                             sidecarEnvironment: [String] = []) -> [String] {
         wpProxyArgs(inst, dbHost: dbHost, wpArgs: [
             "user", "create", adminUser, adminEmail,
             "--role=administrator", "--user_pass=\(adminPassword)",
-        ])
+        ], sidecarEnvironment: sidecarEnvironment)
     }
 
     /// `wp user update <adminUser> --user_pass=<adminPassword>` — reset the
     /// local admin's password when the imported dump's login already exists.
-    public static func wpUserUpdateAdminPasswordArgs(_ inst: any RunnableInstance, dbHost: String) -> [String] {
-        wpProxyArgs(inst, dbHost: dbHost, wpArgs: ["user", "update", adminUser, "--user_pass=\(adminPassword)"])
+    public static func wpUserUpdateAdminPasswordArgs(_ inst: any RunnableInstance, dbHost: String,
+                                                     sidecarEnvironment: [String] = []) -> [String] {
+        wpProxyArgs(inst, dbHost: dbHost, wpArgs: ["user", "update", adminUser, "--user_pass=\(adminPassword)"],
+                    sidecarEnvironment: sidecarEnvironment)
     }
 
     /// `wp user set-role <adminUser> administrator` — ensure the role even if
     /// the imported dump's `admin` login existed with a different role.
-    public static func wpUserSetRoleAdminArgs(_ inst: any RunnableInstance, dbHost: String) -> [String] {
-        wpProxyArgs(inst, dbHost: dbHost, wpArgs: ["user", "set-role", adminUser, "administrator"])
+    public static func wpUserSetRoleAdminArgs(_ inst: any RunnableInstance, dbHost: String,
+                                              sidecarEnvironment: [String] = []) -> [String] {
+        wpProxyArgs(inst, dbHost: dbHost, wpArgs: ["user", "set-role", adminUser, "administrator"],
+                    sidecarEnvironment: sidecarEnvironment)
     }
 
     /// `wp cache flush`.
-    public static func wpCacheFlushArgs(_ inst: any RunnableInstance, dbHost: String) -> [String] {
-        wpProxyArgs(inst, dbHost: dbHost, wpArgs: ["cache", "flush"])
+    public static func wpCacheFlushArgs(_ inst: any RunnableInstance, dbHost: String,
+                                        sidecarEnvironment: [String] = []) -> [String] {
+        wpProxyArgs(inst, dbHost: dbHost, wpArgs: ["cache", "flush"], sidecarEnvironment: sidecarEnvironment)
     }
 
     // MARK: - Stop / delete

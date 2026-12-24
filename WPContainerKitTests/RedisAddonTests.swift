@@ -54,6 +54,24 @@ final class RedisAddonTests: XCTestCase {
         XCTAssertEqual(Array(bare.suffix(2)), ["--skip-plugins", "--skip-themes"])
     }
 
+    func testDatabaseImportCommandsReachRedis() throws {
+        let site = makeSite()
+        let env = ["WPC_REDIS_HOST=10.0.0.7"]
+        let host = "10.0.0.2"
+        let commands = [
+            SiteRecipe.wpOptionGetArgs(site, dbHost: host, option: "home", sidecarEnvironment: env),
+            SiteRecipe.wpUserGetArgs(site, dbHost: host, user: "admin", sidecarEnvironment: env),
+            SiteRecipe.wpUserCreateAdminArgs(site, dbHost: host, sidecarEnvironment: env),
+            SiteRecipe.wpUserUpdateAdminPasswordArgs(site, dbHost: host, sidecarEnvironment: env),
+            SiteRecipe.wpUserSetRoleAdminArgs(site, dbHost: host, sidecarEnvironment: env),
+            SiteRecipe.wpCacheFlushArgs(site, dbHost: host, sidecarEnvironment: env),
+        ]
+        for args in commands {
+            let imageIndex = try XCTUnwrap(args.firstIndex(of: SiteRecipe.cliImage(for: site)))
+            XCTAssertLessThan(try XCTUnwrap(args.firstIndex(of: env[0]), "\(args)"), imageIndex)
+        }
+    }
+
     func testRedisPublishesAndMountsNothing() {
         let args = SiteRecipe.runRedisArgs(makeSite())
         XCTAssertFalse(args.contains("-p"))
