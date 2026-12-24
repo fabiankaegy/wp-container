@@ -168,6 +168,11 @@ Sites are provisioned automatically (no install wizard) and log in with
   `wp-content/plugins/<name>`, so edits reach the site live. `mount list` and
   `mount remove` manage them, and `create --mount <folder>:<path>` mounts folders
   when the site is created.
+- **Prepend files** — `wp-container prepend add <site|env> <file.php> [--early]`
+  copies a PHP file into the target's private `php/` folder, so it loads on every
+  request without a restart: at `muplugins_loaded`, or before `wp-config.php` with
+  `--early` (an error recorder, for example). Files stay across starts and updates
+  until `prepend remove <site|env> <name>`; `prepend list` shows them.
 - **Move a site folder** — `wpc move <slug> <folder>` (or Move Site Folder… in
   the app, `site_move` over MCP) moves a site into another folder under the same
   name. Running containers stop and start again; stored paths, the `wp` shim,
