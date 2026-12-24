@@ -35,6 +35,25 @@ final class RedisAddonTests: XCTestCase {
                        ["exec", "wpc-example-redis", "redis-cli", "FLUSHALL"])
     }
 
+    func testURLMigrationCommandsReachRedisAndCanSkipProjectCode() throws {
+        let env = ["WPC_REDIS_HOST=10.0.0.7"]
+        let setURLs = SiteRecipe.wpSetURLsArgs(makeSite(), dbHost: "10.0.0.2", url: "https://example.test",
+                                               sidecarEnvironment: env)
+        XCTAssertTrue(containsPair(setURLs, "-e", env[0]))
+        XCTAssertEqual(setURLs.last, "wp option update home 'https://example.test' --skip-plugins --skip-themes"
+            + " && wp option update siteurl 'https://example.test' --skip-plugins --skip-themes"
+            + " && wp cache flush --skip-plugins --skip-themes")
+
+        let full = SiteRecipe.wpSearchReplaceArgs(makeSite(), dbHost: "10.0.0.2", source: "a", target: "b",
+                                                  sidecarEnvironment: env)
+        let imageIndex = try XCTUnwrap(full.firstIndex(of: SiteRecipe.cliImage(for: makeSite())))
+        XCTAssertLessThan(try XCTUnwrap(full.firstIndex(of: env[0])), imageIndex)
+        XCTAssertFalse(full.contains("--skip-plugins"))
+        let bare = SiteRecipe.wpSearchReplaceArgs(makeSite(), dbHost: "10.0.0.2", source: "a", target: "b",
+                                                  skipProjectCode: true)
+        XCTAssertEqual(Array(bare.suffix(2)), ["--skip-plugins", "--skip-themes"])
+    }
+
     func testRedisPublishesAndMountsNothing() {
         let args = SiteRecipe.runRedisArgs(makeSite())
         XCTAssertFalse(args.contains("-p"))

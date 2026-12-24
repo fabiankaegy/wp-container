@@ -304,16 +304,29 @@ public struct EnvURLMigrator: Sendable {
                         origins: [String], targetAuthority: String, https: Bool,
                         multisite: Bool, dryRun: Bool) async throws -> URLMigrationReport {
         var report = URLMigrationReport(target: targetAuthority, dryRun: dryRun)
+        let sidecarEnvironment = await SidecarAddons.environment(for: instance, cli: cli)
+        var skipProjectCode = false
         for origin in origins {
             var results: [URLMigrationPassResult] = []
             for pass in EnvURLMigration.passes(from: origin, to: targetAuthority, https: https) {
-                let args = SiteRecipe.wpSearchReplaceArgs(instance, dbHost: dbHost,
-                                                          source: pass.source, target: pass.target,
-                                                          network: multisite, dryRun: dryRun)
-                let result = try? await cli.runCapturing(args)
+                func run(skipProjectCode: Bool) async -> CommandResult? {
+                    try? await cli.runCapturing(SiteRecipe.wpSearchReplaceArgs(
+                        instance, dbHost: dbHost, source: pass.source, target: pass.target,
+                        network: multisite, dryRun: dryRun, skipProjectCode: skipProjectCode,
+                        sidecarEnvironment: sidecarEnvironment))
+                }
+                var result = await run(skipProjectCode: skipProjectCode)
+                // A fatal error in the checkout's plugins or theme stops every
+                // full WordPress boot. The classes they define are only needed
+                // to rewrite their own serialized objects.
+                if !skipProjectCode, let failed = result, !failed.succeeded,
+                   let retry = await run(skipProjectCode: true), retry.succeeded {
+                    skipProjectCode = true
+                    result = retry
+                    report.warnings.append("WP-CLI could not load the plugins and theme, so the URL migration ran without them. URLs inside serialized plugin objects can be unchanged. \(Self.failureLine(failed))")
+                }
                 guard let result, result.succeeded else {
-                    let detail = (result?.stderr.isEmpty == false ? result!.stderr : result?.stdout) ?? ""
-                    report.warnings.append("Could not replace \(pass.source) with \(pass.target): \(Self.firstLine(detail))")
+                    report.warnings.append("Could not replace \(pass.source) with \(pass.target): \(result.map(Self.failureLine) ?? "")")
                     results.append(URLMigrationPassResult(source: pass.source, target: pass.target,
                                                           replacements: nil, failed: true))
                     continue
@@ -358,7 +371,11 @@ public struct EnvURLMigrator: Sendable {
             }
         }
         let url = "\(EnvURLMigration.scheme(https: https))://\(targetAuthority)"
-        try await cli.run(SiteRecipe.wpSetURLsArgs(instance, dbHost: dbHost, url: url))
+        // search-replace writes straight to the tables. `wp option update` must
+        // not compare against options cached before that.
+        await RedisService.flush(instance, cli: cli)
+        try await cli.run(SiteRecipe.wpSetURLsArgs(instance, dbHost: dbHost, url: url,
+                                                   sidecarEnvironment: sidecarEnvironment))
         await RedisService.flush(instance, cli: cli)
         return report
     }
@@ -375,11 +392,7 @@ public struct EnvURLMigrator: Sendable {
             .filter { !$0.isEmpty }
     }
 
-    private static func firstLine(_ text: String) -> String {
-        for raw in text.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if !line.isEmpty { return line }
-        }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func failureLine(_ result: CommandResult) -> String {
+        ContainerCLIError.decisiveLine(in: result.stderr) ?? ContainerCLIError.decisiveLine(in: result.stdout) ?? ""
     }
 }
